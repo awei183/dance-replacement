@@ -1,7 +1,4 @@
-use std::{
-    collections::{HashMap, HashSet},
-    path::Path,
-};
+use std::{collections::HashMap, path::Path};
 
 use serde::Serialize;
 use serde_json::Value;
@@ -88,7 +85,8 @@ impl ExecutionStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ParameterType {
-    /// A local media path for overrides, or a remote RunningHub file name by default.
+    /// A file path for caller/application values, or a remote RunningHub file name
+    /// for schema defaults.
     File,
     /// Text.
     String,
@@ -127,6 +125,54 @@ impl ParameterType {
     }
 }
 
+/// Media category carried by a RunningHub file node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaKind {
+    /// Image input.
+    Image,
+    /// Video input.
+    Video,
+    /// Audio input.
+    Audio,
+    /// Generic file input.
+    File,
+}
+
+impl MediaKind {
+    /// Stable lowercase name used by CLI shortcuts and JSON output.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Image => "image",
+            Self::Video => "video",
+            Self::Audio => "audio",
+            Self::File => "file",
+        }
+    }
+
+    pub(super) fn parse(value: &str) -> Result<Self> {
+        match value {
+            "image" => Ok(Self::Image),
+            "video" => Ok(Self::Video),
+            "audio" => Ok(Self::Audio),
+            "file" => Ok(Self::File),
+            _ => Err(Error::new("DATABASE_ERROR", "注册库包含未知媒体类型")),
+        }
+    }
+}
+
+/// Source that supplied the effective value of one resolved parameter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ParameterValueSource {
+    /// Command-line, JSON, or shortcut override for this execution.
+    Override,
+    /// Default explicitly configured on the local registered application.
+    ApplicationDefault,
+    /// Default captured from the remote RunningHub node definition.
+    RemoteDefault,
+}
+
 /// A local, editable description of one remote RunningHub node field.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct AppParameter {
@@ -138,10 +184,14 @@ pub struct AppParameter {
     pub field_name: String,
     /// Validation and submission type.
     pub parameter_type: ParameterType,
+    /// Image, video, audio, or generic file category for file parameters.
+    pub media_kind: Option<MediaKind>,
     /// Whether callers must provide a value when no default exists.
     pub required: bool,
-    /// Application default, or the current remote value captured during import.
+    /// Application default explicitly configured by the local user.
     pub default_value: Option<Value>,
+    /// Schema default captured from the current remote node definition.
+    pub remote_default: Option<Value>,
     /// Human-readable node description.
     pub description: String,
     /// Allowed values for select parameters; empty means unrestricted.
@@ -182,8 +232,8 @@ pub struct ResolvedParameter {
     pub parameter: AppParameter,
     /// Validated value ready to be submitted.
     pub value: Value,
-    /// Whether a caller supplied this value for the current execution.
-    pub overridden: bool,
+    /// Layer that supplied the effective value.
+    pub source: ParameterValueSource,
 }
 
 impl App {
@@ -203,10 +253,10 @@ impl App {
         }
     }
 
-    /// Resolve active parameters using application defaults, then per-run overrides.
+    /// Resolve active parameters with per-run, application, then remote defaults.
     ///
-    /// File defaults may be remote RunningHub names because they originate from the
-    /// remote node definition. Caller-supplied file overrides must exist locally.
+    /// Caller and application-default file values must exist locally. Remote
+    /// defaults remain RunningHub file names and are passed through unchanged.
     ///
     /// # Errors
     ///
@@ -216,13 +266,7 @@ impl App {
         &self,
         overrides: &[(String, Value)],
     ) -> Result<Vec<ResolvedParameter>> {
-        let mut values = HashMap::new();
-        for parameter in self.parameters.iter().filter(|parameter| parameter.active) {
-            if let Some(value) = &parameter.default_value {
-                validate_parameter(parameter, value, false)?;
-                values.insert(parameter.name.clone(), value.clone());
-            }
-        }
+        let mut override_values = HashMap::new();
         for (name, value) in overrides {
             let parameter = self
                 .parameters
@@ -236,16 +280,21 @@ impl App {
                 ));
             }
             validate_parameter(parameter, value, true)?;
-            values.insert(name.clone(), value.clone());
+            override_values.insert(name.clone(), value.clone());
         }
 
-        let overridden = overrides
-            .iter()
-            .map(|(name, _)| name.as_str())
-            .collect::<HashSet<_>>();
         let mut resolved = Vec::new();
         for parameter in self.parameters.iter().filter(|parameter| parameter.active) {
-            let Some(value) = values.get(&parameter.name).cloned() else {
+            let (value, source) = if let Some(value) = override_values.get(&parameter.name).cloned()
+            {
+                (value, ParameterValueSource::Override)
+            } else if let Some(value) = &parameter.default_value {
+                validate_parameter(parameter, value, true)?;
+                (value.clone(), ParameterValueSource::ApplicationDefault)
+            } else if let Some(value) = &parameter.remote_default {
+                validate_parameter(parameter, value, false)?;
+                (value.clone(), ParameterValueSource::RemoteDefault)
+            } else {
                 if parameter.required {
                     return Err(Error::new(
                         "MISSING_PARAMETER",
@@ -257,7 +306,7 @@ impl App {
             resolved.push(ResolvedParameter {
                 parameter: parameter.clone(),
                 value,
-                overridden: overridden.contains(parameter.name.as_str()),
+                source,
             });
         }
         Ok(resolved)
@@ -270,8 +319,12 @@ impl App {
                 .iter_mut()
                 .find(|parameter| parameter.name == *name)
                 .ok_or_else(|| Error::new("UNKNOWN_PARAMETER", format!("未知参数：{name}")))?;
-            validate_parameter(parameter, value, true)?;
-            parameter.default_value = Some(value.clone());
+            if value.is_null() {
+                parameter.default_value = None;
+            } else {
+                validate_parameter(parameter, value, true)?;
+                parameter.default_value = Some(value.clone());
+            }
         }
         Ok(())
     }
@@ -288,7 +341,7 @@ pub struct Execution {
     pub task_id: Option<String>,
     /// Typed lifecycle state.
     pub status: ExecutionStatus,
-    /// Snapshot of submitted node values and remote app identity.
+    /// Snapshot of raw inputs, final submitted nodes, and remote app identity.
     pub input_parameters: Value,
     /// Canonical local output paths.
     pub outputs: Vec<String>,

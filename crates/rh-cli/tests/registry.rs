@@ -39,7 +39,7 @@ fn fresh_registry_applies_each_numbered_migration_once() {
         .unwrap()
         .collect::<std::result::Result<Vec<_>, _>>()
         .unwrap();
-    assert_eq!(versions, [1, 2]);
+    assert_eq!(versions, [1, 2, 3]);
 }
 
 #[test]
@@ -53,8 +53,10 @@ fn app_and_parameters_round_trip_together() {
         node_id: "275".into(),
         field_name: "video".into(),
         parameter_type: ParameterType::File,
+        media_kind: Some(rh_cli::registry::MediaKind::Video),
         required: true,
         default_value: None,
+        remote_default: None,
         description: "待替换的视频".into(),
         allowed_values: vec![],
         active: true,
@@ -91,8 +93,10 @@ fn configuring_required_and_select_parameters_enables_local_validation() {
         node_id: "305".into(),
         field_name: "mode".into(),
         parameter_type: ParameterType::Select,
+        media_kind: None,
         required: false,
         default_value: None,
+        remote_default: None,
         description: "模式".into(),
         allowed_values: vec![],
         active: true,
@@ -143,8 +147,10 @@ fn inactive_parameters_are_ignored_by_defaults_and_rejected_as_overrides() {
         node_id: "275".into(),
         field_name: "video".into(),
         parameter_type: ParameterType::String,
+        media_kind: None,
         required: true,
         default_value: Some(json!("removed.mp4")),
+        remote_default: None,
         description: "已从远端删除".into(),
         allowed_values: vec![],
         active: false,
@@ -170,8 +176,10 @@ fn remote_file_defaults_are_preserved_while_local_overrides_must_exist() {
         node_id: "275".into(),
         field_name: "video".into(),
         parameter_type: ParameterType::File,
+        media_kind: Some(rh_cli::registry::MediaKind::Video),
         required: true,
-        default_value: Some(json!("old.mp4")),
+        default_value: None,
+        remote_default: Some(json!("old.mp4")),
         description: "待替换视频".into(),
         allowed_values: vec![],
         active: true,
@@ -179,20 +187,77 @@ fn remote_file_defaults_are_preserved_while_local_overrides_must_exist() {
 
     let default = &app.resolve_parameters(&[]).unwrap()[0];
     assert_eq!(default.value, json!("old.mp4"));
-    assert!(!default.overridden);
+    assert_eq!(
+        default.source,
+        rh_cli::registry::ParameterValueSource::RemoteDefault
+    );
 
     let override_value = json!(local.to_str().unwrap());
     let resolved = &app
         .resolve_parameters(&[("video".into(), override_value.clone())])
         .unwrap()[0];
     assert_eq!(resolved.value, override_value);
-    assert!(resolved.overridden);
+    assert_eq!(
+        resolved.source,
+        rh_cli::registry::ParameterValueSource::Override
+    );
 
     assert_eq!(
         app.resolve_parameters(&[("video".into(), json!("missing.mp4"))])
             .unwrap_err()
             .code,
         "FILE_NOT_FOUND"
+    );
+}
+
+#[test]
+fn application_defaults_outrank_remote_defaults_and_can_fall_back_after_removal() {
+    let workspace = tempfile::tempdir().unwrap();
+    let local = workspace.path().join("dance.mp4");
+    std::fs::write(&local, b"video").unwrap();
+    let mut registry = Registry::open(workspace.path().join("rh.sqlite3")).unwrap();
+    let mut app = App::new("动作迁移", "remote-app");
+    app.parameters.push(AppParameter {
+        name: "video".into(),
+        node_id: "275".into(),
+        field_name: "video".into(),
+        parameter_type: ParameterType::File,
+        media_kind: Some(rh_cli::registry::MediaKind::Video),
+        required: true,
+        default_value: None,
+        remote_default: Some(json!("old.mp4")),
+        description: String::new(),
+        allowed_values: vec![],
+        active: true,
+    });
+    registry.upsert_app(&app).unwrap();
+
+    registry
+        .set_defaults(&app.id, &[("video".into(), json!(local.to_str().unwrap()))])
+        .unwrap();
+    let configured = registry.app(&app.id).unwrap().unwrap();
+    let resolved = configured.resolve_parameters(&[]).unwrap();
+    assert_eq!(resolved[0].value, json!(local.to_str().unwrap()));
+    assert_eq!(
+        resolved[0].source,
+        rh_cli::registry::ParameterValueSource::ApplicationDefault
+    );
+
+    std::fs::remove_file(&local).unwrap();
+    assert_eq!(
+        configured.resolve_parameters(&[]).unwrap_err().code,
+        "FILE_NOT_FOUND"
+    );
+
+    registry
+        .set_defaults(&app.id, &[("video".into(), serde_json::Value::Null)])
+        .unwrap();
+    let cleared = registry.app(&app.id).unwrap().unwrap();
+    let resolved = cleared.resolve_parameters(&[]).unwrap();
+    assert_eq!(resolved[0].value, json!("old.mp4"));
+    assert_eq!(
+        resolved[0].source,
+        rh_cli::registry::ParameterValueSource::RemoteDefault
     );
 }
 
@@ -229,8 +294,10 @@ fn failed_app_update_rolls_back_the_app_and_all_parameters() {
         node_id: "1".into(),
         field_name: "video".into(),
         parameter_type: ParameterType::File,
+        media_kind: Some(rh_cli::registry::MediaKind::Video),
         required: true,
         default_value: None,
+        remote_default: None,
         description: String::new(),
         allowed_values: vec![],
         active: true,
@@ -277,6 +344,111 @@ fn upgrading_a_version_one_database_preserves_app_data() {
         )
         .unwrap();
     assert_eq!(version, 2);
+}
+
+#[test]
+fn upgrading_a_version_two_database_separates_remote_and_local_file_defaults() {
+    let workspace = tempfile::tempdir().unwrap();
+    let path = workspace.path().join("rh.sqlite3");
+    let local = workspace.path().join("local.png");
+    std::fs::write(&local, b"image").unwrap();
+    let mut app = App::new("动作迁移", "remote-app");
+    app.parameters = vec![
+        AppParameter {
+            name: "video".into(),
+            node_id: "275".into(),
+            field_name: "video".into(),
+            parameter_type: ParameterType::File,
+            media_kind: Some(rh_cli::registry::MediaKind::Video),
+            required: false,
+            default_value: None,
+            remote_default: Some(json!("old.mp4")),
+            description: String::new(),
+            allowed_values: vec![],
+            active: true,
+        },
+        AppParameter {
+            name: "image".into(),
+            node_id: "299".into(),
+            field_name: "image".into(),
+            parameter_type: ParameterType::File,
+            media_kind: Some(rh_cli::registry::MediaKind::Image),
+            required: false,
+            default_value: Some(json!(local.to_str().unwrap())),
+            remote_default: None,
+            description: String::new(),
+            allowed_values: vec![],
+            active: true,
+        },
+    ];
+    Registry::open(&path).unwrap().upsert_app(&app).unwrap();
+    {
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        connection
+            .execute_batch(
+                r#"
+                ALTER TABLE app_parameters RENAME TO app_parameters_v3;
+                CREATE TABLE app_parameters (
+                    app_id TEXT NOT NULL REFERENCES apps(id) ON DELETE CASCADE,
+                    ordinal INTEGER NOT NULL CHECK (ordinal >= 0),
+                    name TEXT NOT NULL COLLATE NOCASE CHECK (length(trim(name)) > 0),
+                    node_id TEXT NOT NULL CHECK (length(trim(node_id)) > 0),
+                    field_name TEXT NOT NULL CHECK (length(trim(field_name)) > 0),
+                    parameter_type TEXT NOT NULL CHECK (
+                        parameter_type IN ('file', 'string', 'integer', 'float', 'boolean', 'select')
+                    ),
+                    required INTEGER NOT NULL CHECK (required IN (0, 1)),
+                    default_value TEXT CHECK (
+                        default_value IS NULL OR json_valid(default_value)
+                    ),
+                    description TEXT NOT NULL DEFAULT '',
+                    allowed_values TEXT NOT NULL DEFAULT '[]' CHECK (
+                        json_valid(allowed_values) AND json_type(allowed_values) = 'array'
+                    ),
+                    active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+                    PRIMARY KEY (app_id, ordinal),
+                    UNIQUE (app_id, name),
+                    UNIQUE (app_id, node_id, field_name)
+                );
+                INSERT INTO app_parameters (
+                    app_id, ordinal, name, node_id, field_name, parameter_type,
+                    required, default_value, description, allowed_values, active
+                )
+                SELECT app_id, ordinal, name, node_id, field_name, parameter_type,
+                       required,
+                       CASE WHEN parameter_type = 'file'
+                            THEN COALESCE(default_value, remote_default)
+                            ELSE default_value
+                       END,
+                       description, allowed_values, active
+                FROM app_parameters_v3;
+                DROP TABLE app_parameters_v3;
+                DELETE FROM schema_migrations WHERE version = 3;
+                "#,
+            )
+            .unwrap();
+    }
+
+    let registry = Registry::open(&path).unwrap();
+    let migrated = registry.app(&app.id).unwrap().unwrap();
+    assert_eq!(
+        migrated.parameters[0].media_kind,
+        Some(rh_cli::registry::MediaKind::Video)
+    );
+    assert_eq!(migrated.parameters[0].default_value, None);
+    assert_eq!(
+        migrated.parameters[0].remote_default,
+        Some(json!("old.mp4"))
+    );
+    assert_eq!(
+        migrated.parameters[1].media_kind,
+        Some(rh_cli::registry::MediaKind::Image)
+    );
+    assert_eq!(
+        migrated.parameters[1].default_value,
+        Some(json!(local.to_str().unwrap()))
+    );
+    assert_eq!(migrated.parameters[1].remote_default, None);
 }
 
 #[test]
@@ -330,8 +502,10 @@ fn soft_deleting_and_restoring_an_app_preserves_configuration_and_history() {
         node_id: "275".into(),
         field_name: "video".into(),
         parameter_type: ParameterType::File,
+        media_kind: Some(rh_cli::registry::MediaKind::Video),
         required: false,
         default_value: Some(json!("dance.mp4")),
+        remote_default: None,
         description: "待替换视频".into(),
         allowed_values: vec![],
         active: true,
@@ -513,8 +687,10 @@ fn cli_rejects_the_active_api_key_as_a_persisted_parameter_value() {
         node_id: "10".into(),
         field_name: "prompt".into(),
         parameter_type: ParameterType::String,
+        media_kind: None,
         required: false,
         default_value: None,
+        remote_default: None,
         description: String::new(),
         allowed_values: vec![],
         active: true,
@@ -628,8 +804,10 @@ fn cli_lists_registered_apps_and_shows_their_node_metadata() {
         node_id: "275".into(),
         field_name: "video".into(),
         parameter_type: ParameterType::File,
+        media_kind: Some(rh_cli::registry::MediaKind::Video),
         required: false,
-        default_value: Some(json!("old.mp4")),
+        default_value: None,
+        remote_default: Some(json!("old.mp4")),
         description: "待替换视频".into(),
         allowed_values: vec![],
         active: true,
@@ -679,7 +857,9 @@ fn cli_lists_registered_apps_and_shows_their_node_metadata() {
     assert_eq!(shown["parameters"][0]["node_id"], "275");
     assert_eq!(shown["parameters"][0]["field_name"], "video");
     assert_eq!(shown["parameters"][0]["parameter_type"], "file");
-    assert_eq!(shown["parameters"][0]["default_value"], "old.mp4");
+    assert_eq!(shown["parameters"][0]["media_kind"], "video");
+    assert!(shown["parameters"][0]["default_value"].is_null());
+    assert_eq!(shown["parameters"][0]["remote_default"], "old.mp4");
     assert_eq!(shown["parameters"][0]["description"], "待替换视频");
 }
 

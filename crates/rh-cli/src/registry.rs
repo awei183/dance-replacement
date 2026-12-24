@@ -9,8 +9,8 @@ mod schema;
 mod security;
 
 pub use model::{
-    App, AppKind, AppParameter, Execution, ExecutionStatus, ParameterType, Provider,
-    ResolvedParameter,
+    App, AppKind, AppParameter, Execution, ExecutionStatus, MediaKind, ParameterType,
+    ParameterValueSource, Provider, ResolvedParameter,
 };
 pub use schema::{DATABASE_PATH_ENV, DEFAULT_DATABASE_PATH, configured_database_path};
 
@@ -111,7 +111,7 @@ impl Registry {
             parameter.allowed_values = allowed_values;
         }
         if let Some(default_value) = &parameter.default_value {
-            validate_parameter(parameter, default_value, false).map_err(|_| {
+            validate_parameter(parameter, default_value, true).map_err(|_| {
                 Error::new(
                     "INVALID_PARAMETER",
                     format!("参数 {name} 的默认值不在允许的可选值中"),
@@ -207,6 +207,12 @@ impl Registry {
                 .map(serde_json::to_string)
                 .transpose()
                 .map_err(json_error)?;
+            let remote_default = parameter
+                .remote_default
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()
+                .map_err(json_error)?;
             let allowed_values =
                 serde_json::to_string(&parameter.allowed_values).map_err(json_error)?;
             transaction
@@ -214,8 +220,11 @@ impl Registry {
                     r#"
                     INSERT INTO app_parameters (
                         app_id, ordinal, name, node_id, field_name, parameter_type,
-                        required, default_value, description, allowed_values, active
-                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                        media_kind, required, default_value, remote_default, description,
+                        allowed_values, active
+                    ) VALUES (
+                        ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13
+                    )
                     "#,
                     params![
                         app.id,
@@ -224,8 +233,10 @@ impl Registry {
                         parameter.node_id,
                         parameter.field_name,
                         parameter.parameter_type.as_str(),
+                        parameter.media_kind.map(|kind| kind.as_str()),
                         parameter.required,
                         default_value,
+                        remote_default,
                         parameter.description,
                         allowed_values,
                         parameter.active,
@@ -373,8 +384,9 @@ impl Registry {
             .connection
             .prepare(
                 r#"
-                SELECT name, node_id, field_name, parameter_type, required,
-                       default_value, description, allowed_values, active
+                SELECT name, node_id, field_name, parameter_type, media_kind,
+                       required, default_value, remote_default, description,
+                       allowed_values, active
                 FROM app_parameters WHERE app_id = ?1 ORDER BY ordinal
                 "#,
             )
@@ -386,11 +398,13 @@ impl Registry {
                     row.get::<_, String>(1)?,
                     row.get::<_, String>(2)?,
                     row.get::<_, String>(3)?,
-                    row.get::<_, bool>(4)?,
-                    row.get::<_, Option<String>>(5)?,
-                    row.get::<_, String>(6)?,
-                    row.get::<_, String>(7)?,
-                    row.get::<_, bool>(8)?,
+                    row.get::<_, Option<String>>(4)?,
+                    row.get::<_, bool>(5)?,
+                    row.get::<_, Option<String>>(6)?,
+                    row.get::<_, Option<String>>(7)?,
+                    row.get::<_, String>(8)?,
+                    row.get::<_, String>(9)?,
+                    row.get::<_, bool>(10)?,
                 ))
             })
             .map_err(database_error)?
@@ -404,8 +418,10 @@ impl Registry {
                     node_id,
                     field_name,
                     parameter_type,
+                    media_kind,
                     required,
                     default_value,
+                    remote_default,
                     description,
                     allowed_values,
                     active,
@@ -415,8 +431,13 @@ impl Registry {
                         node_id,
                         field_name,
                         parameter_type: ParameterType::parse(&parameter_type)?,
+                        media_kind: media_kind.as_deref().map(MediaKind::parse).transpose()?,
                         required,
                         default_value: default_value
+                            .map(|value| serde_json::from_str(&value))
+                            .transpose()
+                            .map_err(json_error)?,
+                        remote_default: remote_default
                             .map(|value| serde_json::from_str(&value))
                             .transpose()
                             .map_err(json_error)?,

@@ -160,6 +160,24 @@ fn importing_an_api_url_persists_the_app_and_all_node_metadata() {
 }
 
 #[test]
+fn importing_rejects_remote_metadata_containing_the_active_api_key() {
+    let origin = serve(json!({"code":0,"data":{
+        "webappName":"动作迁移",
+        "nodeInfoList":[
+            {"nodeId":"301","fieldName":"prompt","fieldType":"STRING","fieldValue":KEY,"description":"提示词"}
+        ]
+    }}));
+    let client = Client::new_mock(KEY, &origin).unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let mut registry = Registry::open(workspace.path().join("rh.sqlite3")).unwrap();
+
+    let error = import_app(&mut registry, &client, KEY, URL, None, None).unwrap_err();
+
+    assert_eq!(error.code, "API_KEY_FORBIDDEN");
+    assert!(registry.list_apps().unwrap().is_empty());
+}
+
+#[test]
 fn repeated_remote_field_names_get_distinct_local_parameter_names() {
     let origin = serve(json!({"code":0,"data":{
         "webappName":"多图应用",

@@ -57,6 +57,9 @@ pub(crate) enum App {
         /// 仅提交任务，不等待结果。
         #[arg(long)]
         r#async: bool,
+        /// 单次执行覆盖已注册应用的并发上限。
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+        max_concurrency: Option<u32>,
     },
 }
 
@@ -90,14 +93,18 @@ impl App {
                 param,
                 output,
                 r#async,
+                max_concurrency,
             } => {
                 let key = ctx.key()?;
                 let id = parse_webapp_id(&webapp)?;
                 let numeric_id = id.parse::<u64>().map_err(|_| invalid_id(&webapp))?;
+                let registered = registry.app_by_remote_id(id)?;
+                if let Some(app) = &registered {
+                    registry.ensure_execution_capacity(&app.id, max_concurrency)?;
+                }
                 let client = ctx.client()?;
                 let mut nodes = get_nodes(&client, key, id)?;
                 apply_modifications(&mut nodes, &node, &file, |path| client.upload(path))?;
-                let registered = registry.app_by_remote_id(id)?;
                 if let Some(app) = &registered {
                     let values = parse_values(&param)?;
                     let resolved = registry.resolve_parameters(app, &values)?;
@@ -122,14 +129,17 @@ impl App {
                     )
                 });
                 if let Some(record) = &mut execution {
-                    record.started_at = SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .ok()
-                        .map(|d| d.as_millis() as i64);
-                    registry.upsert_execution(record)?;
+                    record.started_at = Some(now_ms());
+                    registry.reserve_execution(record, max_concurrency)?;
                 }
                 if r#async {
-                    let task_id = client.submit_async("/task/openapi/ai-app/run", &body)?;
+                    let task_id = match client.submit_async("/task/openapi/ai-app/run", &body) {
+                        Ok(task_id) => task_id,
+                        Err(error) => {
+                            mark_execution_failed_if_definitive(registry, &mut execution, &error);
+                            return Err(error);
+                        }
+                    };
                     if let Some(mut record) = execution {
                         record.task_id = Some(task_id.clone());
                         record.status = "submitted".into();
@@ -137,9 +147,25 @@ impl App {
                     }
                     return Ok(json!({"task_id": task_id, "status": "submitted"}));
                 }
-                let response = client.post("/task/openapi/ai-app/run", &body)?;
-                check_submit(&response)?;
-                let result = ctx.finish(&client, response, output.as_deref(), "image", true)?;
+                let response = match client.post("/task/openapi/ai-app/run", &body) {
+                    Ok(response) => response,
+                    Err(error) => {
+                        mark_execution_failed_if_definitive(registry, &mut execution, &error);
+                        return Err(error);
+                    }
+                };
+                if let Err(error) = check_submit(&response) {
+                    mark_execution_failed_if_definitive(registry, &mut execution, &error);
+                    return Err(error);
+                }
+                record_submitted_task(registry, &mut execution, &response)?;
+                let result = match ctx.finish(&client, response, output.as_deref(), "image", true) {
+                    Ok(result) => result,
+                    Err(error) => {
+                        mark_execution_failed_if_definitive(registry, &mut execution, &error);
+                        return Err(error);
+                    }
+                };
                 if let Some(mut record) = execution {
                     record.task_id = result["task_id"].as_str().map(str::to_owned);
                     record.status = "succeeded".into();
@@ -152,12 +178,70 @@ impl App {
                         .collect();
                     record.cost = result["cost"].as_str().map(str::to_owned);
                     record.duration_ms = result["duration"].as_i64().map(|s| s * 1000);
+                    record.finished_at = Some(now_ms());
                     registry.upsert_execution(&record)?;
                 }
                 Ok(result)
             }
         }
     }
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or_default()
+}
+
+fn mark_execution_failed(
+    registry: &mut rh_cli::registry::Registry,
+    execution: &mut rh_cli::registry::Execution,
+    error: &Error,
+) {
+    let finished_at = now_ms();
+    execution.status = "failed".into();
+    execution.error = Some(error.message.clone());
+    execution.finished_at = Some(finished_at);
+    execution.duration_ms = execution
+        .started_at
+        .map(|started_at| (finished_at - started_at).max(0));
+    let _ = registry.upsert_execution(execution);
+}
+
+fn mark_execution_failed_if_definitive(
+    registry: &mut rh_cli::registry::Registry,
+    execution: &mut Option<rh_cli::registry::Execution>,
+    error: &Error,
+) {
+    if execution_error_is_definitive(error)
+        && let Some(record) = execution
+    {
+        mark_execution_failed(registry, record, error);
+    }
+}
+
+fn execution_error_is_definitive(error: &Error) -> bool {
+    !matches!(error.code, "API_ERROR" | "TASK_TIMEOUT")
+}
+
+fn record_submitted_task(
+    registry: &mut rh_cli::registry::Registry,
+    execution: &mut Option<rh_cli::registry::Execution>,
+    response: &Value,
+) -> Result<()> {
+    let task_id = response["data"]["taskId"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+        .or_else(|| response["data"]["taskId"].as_u64().map(|id| id.to_string()));
+    let (Some(record), Some(task_id)) = (execution.as_mut(), task_id) else {
+        return Ok(());
+    };
+    record.task_id = Some(task_id);
+    record.status = "running".into();
+    registry.upsert_execution(record)
 }
 
 fn parse_values(items: &[String]) -> Result<Vec<(String, Value)>> {

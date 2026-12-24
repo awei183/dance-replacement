@@ -167,6 +167,80 @@ fn info_and_run_require_webapp_and_run_accepts_repeated_options() {
 }
 
 #[test]
+fn run_accepts_a_positive_per_invocation_concurrency_override() {
+    let App::Run {
+        max_concurrency, ..
+    } = Cli::parse_from(["app", "run", "123456789012", "--max-concurrency", "2"]).command
+    else {
+        panic!()
+    };
+
+    assert_eq!(max_concurrency, Some(2));
+    assert!(
+        Cli::try_parse_from(["app", "run", "123456789012", "--max-concurrency", "0",]).is_err()
+    );
+}
+
+#[test]
+fn legacy_app_run_keeps_accepting_remote_ids_and_application_urls() {
+    for webapp in [
+        "2079168949203304450",
+        "https://www.runninghub.cn/ai-detail/2079168949203304450",
+        "https://www.runninghub.cn/openapi/v2/run/ai-app/2079168949203304450",
+    ] {
+        let App::Run { webapp: parsed, .. } =
+            Cli::parse_from(["app", "run", webapp, "--node", "1:text=dance"]).command
+        else {
+            panic!()
+        };
+        assert_eq!(parsed, webapp);
+        assert_eq!(parse_webapp_id(&parsed).unwrap(), "2079168949203304450");
+    }
+}
+
+#[test]
+fn only_definitive_errors_release_a_registered_concurrency_slot() {
+    for code in ["API_ERROR", "TASK_TIMEOUT"] {
+        assert!(!execution_error_is_definitive(&Error::new(
+            code,
+            "uncertain"
+        )));
+    }
+    for code in [
+        "SUBMIT_FAILED",
+        "TASK_FAILED",
+        "DOWNLOAD_FAILED",
+        "INSUFFICIENT_BALANCE",
+    ] {
+        assert!(execution_error_is_definitive(&Error::new(code, "finished")));
+    }
+}
+
+#[test]
+fn submitted_response_records_the_task_id_before_waiting_for_results() {
+    let workspace = tempfile::tempdir().unwrap();
+    let mut registry =
+        rh_cli::registry::Registry::open(workspace.path().join("rh.sqlite3")).unwrap();
+    let app = rh_cli::registry::App::new("动作迁移", "123456789012");
+    registry.upsert_app(&app).unwrap();
+    let mut execution = Some(rh_cli::registry::Execution::new(&app.id, json!({})));
+
+    record_submitted_task(
+        &mut registry,
+        &mut execution,
+        &json!({"code":0,"data":{"taskId":42}}),
+    )
+    .unwrap();
+
+    let stored = registry
+        .execution(&execution.as_ref().unwrap().id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.task_id.as_deref(), Some("42"));
+    assert_eq!(stored.status, "running");
+}
+
+#[test]
 fn upsert_preserves_metadata_and_updates_only_first_matching_pair() {
     let mut nodes = node_list(json!({"code":0,"data":{"nodeInfoList":[
         {"nodeId":52,"fieldName":"prompt","fieldType":"STRING","fieldValue":"old"},

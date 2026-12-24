@@ -1,5 +1,6 @@
 use super::*;
 use clap::CommandFactory;
+use rh_cli::registry::{App, Execution};
 use std::io::{self, Write};
 
 struct ClosedPipe;
@@ -91,6 +92,107 @@ fn registry_import_accepts_an_api_url_and_optional_local_metadata() {
             && name == "动作替换"
             && description == "本地描述"
     ));
+}
+
+#[test]
+fn registry_lifecycle_commands_parse_app_selectors_and_concurrency_limits() {
+    let refresh = Cli::try_parse_from(["rh", "registry", "refresh", "动作替换", "--json"]).unwrap();
+    assert!(matches!(
+        refresh.command,
+        Command::Registry(registry_command::RegistryCommand::Refresh { ref app })
+            if app == "动作替换"
+    ));
+
+    let delete = Cli::try_parse_from(["rh", "registry", "delete", "动作替换"]).unwrap();
+    assert!(matches!(
+        delete.command,
+        Command::Registry(registry_command::RegistryCommand::Delete { ref app })
+            if app == "动作替换"
+    ));
+
+    let restore = Cli::try_parse_from(["rh", "registry", "restore", "动作替换"]).unwrap();
+    assert!(matches!(
+        restore.command,
+        Command::Registry(registry_command::RegistryCommand::Restore { ref app })
+            if app == "动作替换"
+    ));
+
+    let limit = Cli::try_parse_from([
+        "rh",
+        "registry",
+        "set-concurrency",
+        "动作替换",
+        "--max-concurrency",
+        "3",
+    ])
+    .unwrap();
+    assert!(matches!(
+        limit.command,
+        Command::Registry(registry_command::RegistryCommand::SetConcurrency {
+            ref app,
+            max_concurrency: 3
+        }) if app == "动作替换"
+    ));
+    assert!(
+        Cli::try_parse_from([
+            "rh",
+            "registry",
+            "set-concurrency",
+            "动作替换",
+            "--max-concurrency",
+            "0",
+        ])
+        .is_err()
+    );
+}
+
+#[test]
+fn task_status_updates_registered_execution_and_releases_concurrency_capacity() {
+    let workspace = tempfile::tempdir().unwrap();
+    let mut registry = Registry::open(workspace.path().join("rh.sqlite3")).unwrap();
+    let app = App::new("动作迁移", "123456789012");
+    registry.upsert_app(&app).unwrap();
+    let mut execution = Execution::new(&app.id, json!({}));
+    execution.task_id = Some("task-42".into());
+    execution.status = "submitted".into();
+    registry.upsert_execution(&execution).unwrap();
+
+    sync_execution_status(&mut registry, "task-42", &json!({"status":"SUCCESS"})).unwrap();
+    sync_execution_status(&mut registry, "task-42", &json!({"status":"RUNNING"})).unwrap();
+
+    assert_eq!(
+        registry.execution(&execution.id).unwrap().unwrap().status,
+        "succeeded"
+    );
+    registry
+        .reserve_execution(&Execution::new(&app.id, json!({})), None)
+        .unwrap();
+}
+
+#[test]
+fn failed_task_status_records_the_remote_error_and_releases_capacity() {
+    let workspace = tempfile::tempdir().unwrap();
+    let mut registry = Registry::open(workspace.path().join("rh.sqlite3")).unwrap();
+    let app = App::new("动作迁移", "123456789012");
+    registry.upsert_app(&app).unwrap();
+    let mut execution = Execution::new(&app.id, json!({}));
+    execution.task_id = Some("task-43".into());
+    execution.status = "running".into();
+    registry.upsert_execution(&execution).unwrap();
+
+    sync_execution_status(
+        &mut registry,
+        "task-43",
+        &json!({"status":"FAILED","errorMessage":"remote failed"}),
+    )
+    .unwrap();
+
+    let failed = registry.execution(&execution.id).unwrap().unwrap();
+    assert_eq!(failed.status, "failed");
+    assert_eq!(failed.error.as_deref(), Some("remote failed"));
+    registry
+        .reserve_execution(&Execution::new(&app.id, json!({})), None)
+        .unwrap();
 }
 
 #[test]

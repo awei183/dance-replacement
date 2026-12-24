@@ -102,7 +102,30 @@ rh registry show 动作替换
 rh registry show 动作替换 --json
 ```
 
-`registry show` 可按本地 UUID、应用名称或远程应用 ID 查询，并显示每个节点的 `node_id`、`field_name`、类型、说明和当前值。原有的远程 `rh app list/info/run` 命令保持独立，行为不变。
+`registry show` 可按本地 UUID、应用名称或远程应用 ID 查询，并显示每个节点的 `node_id`、`field_name`、类型、说明和当前值。原有的 `rh app list/info/run` 继续接受远程应用 ID 和 URL；已注册应用还会应用本地默认参数并保存执行历史。
+
+### 刷新、软删除和并发限制
+
+远端应用更新后，可重新读取节点定义。仍然存在的节点会更新类型和说明，同时保留本地名称与默认参数；远端已删除的节点会被标为 `active: false`，历史执行记录保持不变。
+
+```bash
+rh registry refresh 动作替换
+rh registry refresh 动作替换 --json
+```
+
+`registry delete` 只软删除应用，不删除参数或执行历史；删除后的应用不能执行，恢复后可继续使用原配置和并发上限。
+
+```bash
+rh registry delete 动作替换
+rh registry restore 动作替换
+```
+
+同一应用默认只允许一个 `pending`、`submitted` 或 `running` 执行，避免重复提交产生额外费用。可持久调整上限，也可通过 `app run --max-concurrency` 只覆盖当次执行。异步任务经 `rh task status` 或 `rh task fetch` 更新为完成或失败后会释放名额。
+
+```bash
+rh registry set-concurrency 动作替换 --max-concurrency 2
+rh app run 2079168949203304450 --max-concurrency 3
+```
 
 ### 全局选项
 
@@ -125,7 +148,8 @@ rh registry show 动作替换 --json
 | `rh image` | 使用快捷图片模型进行文生图或图生图 |
 | `rh video` | 使用快捷视频模型进行文生视频或图生视频 |
 | `rh app list/info/run` | 浏览和运行社区 AI 应用 |
-| `rh registry path/import/list/show` | 查看注册库路径、导入和检查本地应用 |
+| `rh registry path/import/list/show/refresh` | 查看注册库路径、导入、检查和刷新本地应用 |
+| `rh registry delete/restore/set-concurrency` | 软删除、恢复应用并设置并发上限 |
 
 所有选项可通过对应帮助查看，例如 `rh model run --help` 或 `rh app run --help`。
 

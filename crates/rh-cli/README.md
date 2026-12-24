@@ -87,6 +87,23 @@ rh --database ./project.sqlite3 registry path
 
 任何命令首次运行时都会初始化尚不存在的目录和数据库，启用 WAL 与外键，并执行未应用的显式迁移；`registry path` 还会报告当前实际路径。API Key 继续由现有配置系统管理，不会写入注册库。
 
+### 导入和查看本地应用
+
+`registry import` 从 RunningHub AI 应用 URL 解析远程 ID，读取远程节点定义并写入当前注册库。未指定 `--name` 时使用远程应用名称；重复导入同一远程应用或同名应用会更新原记录并保留本地 UUID。
+
+```bash
+rh registry import https://www.runninghub.cn/ai-detail/2079168949203304450 \
+  --name 动作替换 \
+  --description "把原视频中的人物替换成参考图人物"
+
+rh registry list
+rh registry list --json
+rh registry show 动作替换
+rh registry show 动作替换 --json
+```
+
+`registry show` 可按本地 UUID、应用名称或远程应用 ID 查询，并显示每个节点的 `node_id`、`field_name`、类型、说明和当前值。原有的远程 `rh app list/info/run` 命令保持独立，行为不变。
+
 ### 全局选项
 
 | 选项 | 作用 |
@@ -108,7 +125,7 @@ rh --database ./project.sqlite3 registry path
 | `rh image` | 使用快捷图片模型进行文生图或图生图 |
 | `rh video` | 使用快捷视频模型进行文生视频或图生视频 |
 | `rh app list/info/run` | 浏览和运行社区 AI 应用 |
-| `rh registry path` | 初始化并显示当前注册库路径 |
+| `rh registry path/import/list/show` | 查看注册库路径、导入和检查本地应用 |
 
 所有选项可通过对应帮助查看，例如 `rh model run --help` 或 `rh app run --help`。
 

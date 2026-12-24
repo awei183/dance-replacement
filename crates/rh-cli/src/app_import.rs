@@ -1,0 +1,205 @@
+use std::collections::HashSet;
+
+use serde_json::Value;
+
+use crate::{
+    Error, Result,
+    api::Client,
+    registry::{App, AppParameter, ParameterType, Registry},
+};
+
+#[cfg(test)]
+#[path = "app_import_tests.rs"]
+mod tests;
+
+pub struct AppDefinition {
+    pub name: Option<String>,
+    pub nodes: Vec<Value>,
+}
+
+pub fn parse_webapp_id(value: &str) -> Result<&str> {
+    value
+        .split(|c: char| !c.is_ascii_digit())
+        .find(|digits| digits.len() >= 12)
+        .ok_or_else(|| {
+            Error::new(
+                "INVALID_WEBAPP_ID",
+                format!("无法从输入中解析 webappId：{value}"),
+            )
+        })
+}
+
+pub fn parse_definition(mut response: Value) -> Result<AppDefinition> {
+    if response["code"] != 0 {
+        let mut error = Error::new(
+            "APP_INFO_FAILED",
+            response["msg"].as_str().unwrap_or("获取 AI 应用节点失败。"),
+        );
+        error.detail = response;
+        return Err(error);
+    }
+    let data = response.get_mut("data");
+    let name = data
+        .as_ref()
+        .and_then(|data| data["webappName"].as_str())
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned);
+    let nodes = data
+        .and_then(|data| data.get_mut("nodeInfoList"))
+        .and_then(Value::as_array_mut)
+        .filter(|nodes| !nodes.is_empty())
+        .map(std::mem::take)
+        .ok_or_else(|| {
+            Error::new(
+                "NO_NODES",
+                "这个 AI 应用没有返回可修改节点，请先在网页端成功运行一次。",
+            )
+        })?;
+    Ok(AppDefinition { name, nodes })
+}
+
+pub fn import_app(
+    registry: &mut Registry,
+    client: &Client,
+    key: &str,
+    url: &str,
+    name: Option<&str>,
+    description: Option<&str>,
+) -> Result<(App, bool)> {
+    let remote_id = parse_webapp_id(url)?;
+    let definition = parse_definition(client.app_definition(remote_id, key)?)?;
+    let name = match name {
+        Some(name) if !name.trim().is_empty() => name.trim(),
+        Some(_) => return Err(Error::new("INVALID_APP_NAME", "应用名称不能为空")),
+        None => definition.name.as_deref().unwrap_or(remote_id),
+    };
+    let mut app = App::new(name, remote_id);
+    app.source_url = url.into();
+    app.description = description.unwrap_or_default().into();
+    app.parameters = parameters_from_nodes(&definition.nodes)?;
+    if app_contains_key(&app, key) {
+        return Err(Error::new("API_KEY_FORBIDDEN", "API Key 不会写入注册库"));
+    }
+    registry.import_app(app)
+}
+
+fn parameter_from_node(node: &Value) -> Result<AppParameter> {
+    let node_id = match &node["nodeId"] {
+        Value::String(value) if !value.trim().is_empty() => value.clone(),
+        Value::Number(value) => value.to_string(),
+        _ => return Err(invalid_node("缺少 nodeId", node)),
+    };
+    let field_name = node["fieldName"]
+        .as_str()
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| invalid_node("缺少 fieldName", node))?;
+    let parameter_type = parameter_type(node["fieldType"].as_str().unwrap_or_default());
+    let default_value = node
+        .get("fieldValue")
+        .filter(|value| !value.is_null())
+        .map(|value| current_value(value, parameter_type));
+    Ok(AppParameter {
+        name: field_name.to_owned(),
+        node_id,
+        field_name: field_name.to_owned(),
+        parameter_type,
+        required: false,
+        default_value,
+        description: node["description"].as_str().unwrap_or_default().into(),
+        allowed_values: Vec::new(),
+        active: true,
+    })
+}
+
+fn parameters_from_nodes(nodes: &[Value]) -> Result<Vec<AppParameter>> {
+    let mut parameters = Vec::with_capacity(nodes.len());
+    let mut mappings = HashSet::new();
+    let mut names = HashSet::new();
+    for node in nodes {
+        let mut parameter = parameter_from_node(node)?;
+        if !mappings.insert((parameter.node_id.clone(), parameter.field_name.clone())) {
+            continue;
+        }
+        if !names.insert(parameter.name.to_ascii_lowercase()) {
+            let base = format!("{}-{}", parameter.name, parameter.node_id);
+            let mut candidate = base.clone();
+            let mut ordinal = 2;
+            while !names.insert(candidate.to_ascii_lowercase()) {
+                candidate = format!("{base}-{ordinal}");
+                ordinal += 1;
+            }
+            parameter.name = candidate;
+        }
+        parameters.push(parameter);
+    }
+    Ok(parameters)
+}
+
+fn parameter_type(value: &str) -> ParameterType {
+    match value.to_ascii_uppercase().as_str() {
+        "IMAGE" | "VIDEO" | "AUDIO" | "FILE" => ParameterType::File,
+        "INT" | "INTEGER" | "INT64" => ParameterType::Integer,
+        "FLOAT" | "DOUBLE" | "NUMBER" => ParameterType::Float,
+        "BOOL" | "BOOLEAN" => ParameterType::Boolean,
+        "LIST" | "SELECT" | "COMBO" | "ENUM" => ParameterType::Select,
+        _ => ParameterType::String,
+    }
+}
+
+fn current_value(value: &Value, parameter_type: ParameterType) -> Value {
+    let Some(text) = value.as_str() else {
+        return value.clone();
+    };
+    match parameter_type {
+        ParameterType::Integer => text
+            .parse::<i64>()
+            .map(Value::from)
+            .unwrap_or_else(|_| value.clone()),
+        ParameterType::Float => text
+            .parse::<f64>()
+            .ok()
+            .and_then(serde_json::Number::from_f64)
+            .map(Value::Number)
+            .unwrap_or_else(|| value.clone()),
+        ParameterType::Boolean => match text.to_ascii_lowercase().as_str() {
+            "true" | "1" => Value::Bool(true),
+            "false" | "0" => Value::Bool(false),
+            _ => value.clone(),
+        },
+        ParameterType::File | ParameterType::String | ParameterType::Select => value.clone(),
+    }
+}
+
+fn invalid_node(message: &str, node: &Value) -> Error {
+    let mut error = Error::new("INVALID_APP_NODE", format!("远程节点定义无效：{message}"));
+    error.detail = node.clone();
+    error
+}
+
+fn app_contains_key(app: &App, key: &str) -> bool {
+    if key.is_empty() {
+        return false;
+    }
+    let fields = [
+        app.name.as_str(),
+        app.remote_id.as_str(),
+        app.source_url.as_str(),
+        app.description.as_str(),
+    ];
+    fields.iter().any(|field| field.contains(key))
+        || app.parameters.iter().any(|parameter| {
+            [
+                parameter.name.as_str(),
+                parameter.node_id.as_str(),
+                parameter.field_name.as_str(),
+                parameter.description.as_str(),
+            ]
+            .iter()
+            .any(|field| field.contains(key))
+                || parameter
+                    .default_value
+                    .as_ref()
+                    .is_some_and(|value| value.as_str().is_some_and(|text| text.contains(key)))
+        })
+}

@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use rh_cli::app_import::{parse_definition, parse_webapp_id};
 use serde_json::{Value, json};
 
 use crate::{Context, Error, Result, api::Client};
@@ -97,13 +98,6 @@ fn invalid_id(value: &str) -> Error {
     )
 }
 
-fn parse_webapp_id(value: &str) -> Result<&str> {
-    value
-        .split(|c: char| !c.is_ascii_digit())
-        .find(|digits| digits.len() >= 12)
-        .ok_or_else(|| invalid_id(value))
-}
-
 fn extract_webapp_id_from_invoke(example: &str) -> Option<&str> {
     const PREFIX: &str = "/run/ai-app/";
     example.match_indices(PREFIX).find_map(|(start, _)| {
@@ -159,27 +153,12 @@ fn list_result(response: Value, sort: &str, size: i64, page: i64) -> Result<Valu
 }
 
 fn get_nodes(client: &Client, key: &str, id: &str) -> Result<Vec<Value>> {
-    let response = client.get(
-        "/api/webapp/apiCallDemo",
-        &[("apiKey", key), ("webappId", id)],
-    )?;
+    let response = client.app_definition(id, key)?;
     node_list(response)
 }
 
-fn node_list(mut response: Value) -> Result<Vec<Value>> {
-    check_response(&response, "APP_INFO_FAILED", "获取 AI 应用节点失败。")?;
-    response
-        .get_mut("data")
-        .and_then(|data| data.get_mut("nodeInfoList"))
-        .and_then(Value::as_array_mut)
-        .filter(|nodes| !nodes.is_empty())
-        .map(std::mem::take)
-        .ok_or_else(|| {
-            Error::new(
-                "NO_NODES",
-                "这个 AI 应用没有返回可修改节点，请先在网页端成功运行一次。",
-            )
-        })
+fn node_list(response: Value) -> Result<Vec<Value>> {
+    parse_definition(response).map(|definition| definition.nodes)
 }
 
 fn parse_node_arg(arg: &str) -> Result<(&str, &str, &str)> {

@@ -66,6 +66,29 @@ fn app_and_parameters_round_trip_together() {
 }
 
 #[test]
+fn importing_the_same_remote_app_updates_it_without_changing_the_local_id() {
+    let workspace = tempfile::tempdir().unwrap();
+    let mut registry = Registry::open(workspace.path().join("rh.sqlite3")).unwrap();
+    let mut first = App::new("动作迁移", "2079168949203304450");
+    first.source_url = "https://www.runninghub.cn/ai-detail/2079168949203304450".into();
+    first.description = "旧描述".into();
+    let (imported, created) = registry.import_app(first).unwrap();
+
+    let mut replacement = App::new("动作替换", "2079168949203304450");
+    replacement.source_url =
+        "https://www.runninghub.cn/openapi/v2/run/ai-app/2079168949203304450".into();
+    replacement.description = "新描述".into();
+    let (updated, created_again) = registry.import_app(replacement).unwrap();
+
+    assert!(created);
+    assert!(!created_again);
+    assert_eq!(updated.id, imported.id);
+    assert_eq!(updated.name, "动作替换");
+    assert_eq!(updated.description, "新描述");
+    assert_eq!(registry.list_apps().unwrap().len(), 1);
+}
+
+#[test]
 fn failed_app_update_rolls_back_the_app_and_all_parameters() {
     let workspace = tempfile::tempdir().unwrap();
     let mut registry = Registry::open(workspace.path().join("rh.sqlite3")).unwrap();
@@ -257,6 +280,72 @@ fn existing_cli_commands_initialize_the_registry_without_changing_their_output()
     let response: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert!(response["endpoints"].is_array());
     assert!(database.is_file());
+}
+
+#[test]
+fn cli_lists_registered_apps_and_shows_their_node_metadata() {
+    let workspace = tempfile::tempdir().unwrap();
+    let database = workspace.path().join("rh.sqlite3");
+    let mut app = App::new("动作迁移", "2079168949203304450");
+    app.source_url = "https://www.runninghub.cn/ai-detail/2079168949203304450".into();
+    app.description = "把原视频中的人物替换成参考图人物".into();
+    app.parameters.push(AppParameter {
+        name: "video".into(),
+        node_id: "275".into(),
+        field_name: "video".into(),
+        parameter_type: ParameterType::File,
+        required: false,
+        default_value: Some(json!("old.mp4")),
+        description: "待替换视频".into(),
+        allowed_values: vec![],
+        active: true,
+    });
+    Registry::open(&database).unwrap().upsert_app(&app).unwrap();
+
+    let list = Command::new(env!("CARGO_BIN_EXE_rh"))
+        .args(["--database"])
+        .arg(&database)
+        .args(["registry", "list", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        list.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&list.stderr)
+    );
+    let listed: serde_json::Value = serde_json::from_slice(&list.stdout).unwrap();
+    assert_eq!(
+        listed,
+        json!([{
+            "id": app.id,
+            "name": "动作迁移",
+            "remote_id": "2079168949203304450",
+            "source_url": "https://www.runninghub.cn/ai-detail/2079168949203304450",
+            "description": "把原视频中的人物替换成参考图人物",
+            "active": true,
+            "node_count": 1
+        }])
+    );
+
+    let show = Command::new(env!("CARGO_BIN_EXE_rh"))
+        .args(["--database"])
+        .arg(&database)
+        .args(["registry", "show", "动作迁移", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        show.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&show.stderr)
+    );
+    let shown: serde_json::Value = serde_json::from_slice(&show.stdout).unwrap();
+    assert_eq!(shown["id"], app.id);
+    assert_eq!(shown["remote_id"], "2079168949203304450");
+    assert_eq!(shown["parameters"][0]["node_id"], "275");
+    assert_eq!(shown["parameters"][0]["field_name"], "video");
+    assert_eq!(shown["parameters"][0]["parameter_type"], "file");
+    assert_eq!(shown["parameters"][0]["default_value"], "old.mp4");
+    assert_eq!(shown["parameters"][0]["description"], "待替换视频");
 }
 
 #[test]

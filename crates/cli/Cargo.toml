@@ -3,3 +3,6 @@ name = "dance-replacement"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+
+[dependencies]
+dance-replacement-douyin = { path = "../douyin" }

@@ -1,6 +1,6 @@
 # dance-replacement
 
-面向 AI 智能体的舞蹈替换工作流项目。目前仅完成 Rust 多包骨架，命令行程序只输出名称和版本号，尚未实现舞蹈替换功能。
+面向 AI 智能体的舞蹈替换工作流项目。目前支持下载公开的抖音视频，尚未实现舞蹈替换功能。
 
 ## 快速开始
 
@@ -16,6 +16,17 @@ cargo run -q
 dance-replacement 0.1.0
 ```
 
+## 下载抖音视频
+
+将示例中的链接替换为你有权下载的公开视频链接：
+
+```bash
+cargo run -q -- douyin 'https://v.douyin.com/分享码/'
+cargo run -q -- douyin 'https://www.douyin.com/video/视频ID' dance.mp4
+```
+
+默认保存为当前目录下的 `<视频ID>.mp4`，不会覆盖已有文件。仅使用公开分享页提供的播放地址，不支持需要登录或验证的作品。
+
 ## 工作区结构
 
 根目录的 [Cargo.toml](Cargo.toml) 将 `crates/*` 下的包纳入 Cargo 工作区，统一管理版本号、Rust Edition 和许可证。
@@ -24,6 +35,7 @@ dance-replacement 0.1.0
 | --- | --- | --- |
 | `dance-replacement` | [crates/cli/src/main.rs](crates/cli/src/main.rs) | 命令行程序入口 |
 | `dance-replacement-core` | [crates/core/src/lib.rs](crates/core/src/lib.rs) | 为工作流核心逻辑预留的库，暂无公开 API |
+| `dance-replacement-douyin` | [crates/douyin/src/lib.rs](crates/douyin/src/lib.rs) | 解析抖音分享页并流式下载视频 |
 
 ## 开发命令
 

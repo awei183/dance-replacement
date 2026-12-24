@@ -85,7 +85,9 @@ fn async_submit_returns_task_id_without_polling_and_status_queries_once() {
 #[test]
 fn async_submit_rejects_response_without_task_id() {
     let (client, _rx) = mock(vec![ok(json!({"code": 0, "data": {}}))]);
-    let error = client.submit_async("/openapi/v2/model", &json!({})).unwrap_err();
+    let error = client
+        .submit_async("/openapi/v2/model", &json!({}))
+        .unwrap_err();
     assert_eq!(error.code, "SUBMIT_FAILED");
 }
 

@@ -81,7 +81,7 @@ impl Context {
             Command::Check => self.check(),
             Command::Auth(auth) => self.auth(auth),
             Command::Model(cmd) => cmd.run(self),
-            Command::App(cmd) => cmd.run(self),
+            Command::App(cmd) => cmd.run(self, &mut registry),
             Command::Registry(cmd) => cmd.run(self, &mut registry),
             Command::Image(cmd) => cmd.run(self),
             Command::Video(cmd) => cmd.run(self),

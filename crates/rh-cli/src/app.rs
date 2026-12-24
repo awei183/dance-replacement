@@ -45,6 +45,9 @@ pub(crate) enum App {
         /// default 或 plus。
         #[arg(long, default_value = "default")]
         instance_type: String,
+        /// 参数覆盖，格式为 name=value，可重复。
+        #[arg(long = "param", value_name = "NAME=VALUE")]
+        param: Vec<String>,
         /// 输出文件或目录。
         #[arg(short, long)]
         output: Option<String>,
@@ -52,7 +55,11 @@ pub(crate) enum App {
 }
 
 impl App {
-    pub(crate) fn run(self, ctx: &Context) -> Result<Value> {
+    pub(crate) fn run(
+        self,
+        ctx: &Context,
+        registry: &mut rh_cli::registry::Registry,
+    ) -> Result<Value> {
         match self {
             Self::List {
                 sort,
@@ -74,6 +81,7 @@ impl App {
                 node,
                 file,
                 instance_type,
+                param,
                 output,
             } => {
                 let key = ctx.key()?;
@@ -82,6 +90,22 @@ impl App {
                 let client = ctx.client()?;
                 let mut nodes = get_nodes(&client, key, id)?;
                 apply_modifications(&mut nodes, &node, &file, |path| client.upload(path))?;
+                if let Some(app) = registry.app_by_remote_id(id)? {
+                    let values = parse_values(&param)?;
+                    let resolved = registry.resolve_parameters(&app, &values)?;
+                    for (parameter, value) in resolved {
+                        let text = value
+                            .as_str()
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| value.to_string());
+                        upsert_node(&mut nodes, &parameter.node_id, &parameter.field_name, &text);
+                    }
+                } else if !param.is_empty() {
+                    return Err(Error::new(
+                        "APP_NOT_REGISTERED",
+                        "使用 --param 前请先导入应用",
+                    ));
+                }
                 let body = submit_body(key, numeric_id, nodes, &instance_type);
                 let response = client.post("/task/openapi/ai-app/run", &body)?;
                 check_submit(&response)?;
@@ -89,6 +113,20 @@ impl App {
             }
         }
     }
+}
+
+fn parse_values(items: &[String]) -> Result<Vec<(String, Value)>> {
+    items
+        .iter()
+        .map(|item| {
+            let (name, value) = item
+                .split_once('=')
+                .ok_or_else(|| Error::new("INVALID_PARAM", format!("参数格式错误：{item}")))?;
+            let value: Value =
+                serde_json::from_str(value).unwrap_or_else(|_| Value::String(value.into()));
+            Ok((name.to_owned(), value))
+        })
+        .collect()
 }
 
 fn invalid_id(value: &str) -> Error {

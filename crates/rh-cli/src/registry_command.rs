@@ -28,6 +28,14 @@ pub(crate) enum RegistryCommand {
         /// 本地 UUID、应用名称或 RunningHub 远程应用 ID。
         app: String,
     },
+    /// 查看应用参数。
+    Params { app: String },
+    /// 设置应用默认参数，格式为 name=value。
+    SetDefault {
+        app: String,
+        #[arg(long = "param", value_name = "NAME=VALUE")]
+        param: Vec<String>,
+    },
 }
 
 impl RegistryCommand {
@@ -61,6 +69,15 @@ impl RegistryCommand {
                 .map(app_summary)
                 .collect::<Result<Vec<_>>>()
                 .map(Value::Array),
+            Self::Params { app } => {
+                let app = find_app(registry, &app)?;
+                Ok(json!({"app": app.name, "parameters": app.parameters}))
+            }
+            Self::SetDefault { app, param } => {
+                let app = find_app(registry, &app)?;
+                let values = parse_values(&param)?;
+                to_value(&registry.set_defaults(&app.id, &values)?)
+            }
             Self::Show { app } => {
                 let app = registry
                     .app(&app)?
@@ -73,6 +90,31 @@ impl RegistryCommand {
             }
         }
     }
+}
+
+fn find_app(registry: &Registry, value: &str) -> Result<App> {
+    registry
+        .app(value)?
+        .or(registry.app_by_name(value)?)
+        .or(registry.app_by_remote_id(value)?)
+        .ok_or_else(|| rh_cli::Error::new("APP_NOT_FOUND", format!("未找到已注册应用：{value}")))
+}
+
+fn parse_values(items: &[String]) -> Result<Vec<(String, Value)>> {
+    items
+        .iter()
+        .map(|item| {
+            let (name, value) = item.split_once('=').ok_or_else(|| {
+                rh_cli::Error::new("INVALID_PARAM", format!("参数格式错误：{item}"))
+            })?;
+            let value = if let Ok(v) = serde_json::from_str(value) {
+                v
+            } else {
+                Value::String(value.into())
+            };
+            Ok((name.to_owned(), value))
+        })
+        .collect()
 }
 
 fn app_summary(app: &App) -> Result<Value> {

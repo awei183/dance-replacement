@@ -76,13 +76,13 @@ impl Context {
         client.finish(response, output, &self.output_dir, kind, app)
     }
     fn execute(&self, command: Command) -> Result<Value> {
-        let registry = Registry::open(self.database_path()?)?;
+        let mut registry = Registry::open(self.database_path()?)?;
         match command {
             Command::Check => self.check(),
             Command::Auth(auth) => self.auth(auth),
             Command::Model(cmd) => cmd.run(self),
             Command::App(cmd) => cmd.run(self),
-            Command::Registry(cmd) => cmd.run(&registry),
+            Command::Registry(cmd) => cmd.run(self, &mut registry),
             Command::Image(cmd) => cmd.run(self),
             Command::Video(cmd) => cmd.run(self),
         }

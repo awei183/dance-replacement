@@ -252,6 +252,25 @@ fn failures_are_classified_and_secrets_redacted() {
 }
 
 #[test]
+fn app_definition_fetches_the_remote_name_and_nodes_with_its_id() {
+    let response = json!({"code":0,"data":{"webappName":"动作迁移","nodeInfoList":[
+        {"nodeId":"275","fieldName":"video","fieldType":"IMAGE","fieldValue":"old.mp4","description":"视频"}
+    ]}});
+    let (client, rx) = mock(vec![ok(response.clone())]);
+
+    assert_eq!(
+        client
+            .app_definition("2079168949203304450", "mock browser")
+            .unwrap(),
+        response
+    );
+    let request = next(&rx);
+    assert!(request.starts_with(
+        "GET /api/webapp/apiCallDemo?apiKey=mock+browser&webappId=2079168949203304450 "
+    ));
+}
+
+#[test]
 fn poll_stops_after_five_failed_rounds() {
     let (client, rx) = mock(vec![(500, vec![]); 15]);
     assert_eq!(client.poll("2").unwrap_err().code, "API_ERROR");

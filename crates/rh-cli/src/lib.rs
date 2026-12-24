@@ -1,4 +1,5 @@
 pub mod api;
+pub mod app_import;
 pub mod registry;
 
 use serde_json::Value;

@@ -52,6 +52,13 @@ impl Client {
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn new_mock(key: &str, origin: &str) -> Result<Self> {
+        let mut client = Self::new(key, false)?;
+        client.origin = origin.into();
+        Ok(client)
+    }
+
     fn url(&self, path: &str) -> Result<String> {
         if !path.starts_with('/') {
             return Err(Error::new("API_ERROR", "API 路径必须以 / 开头。"));
@@ -219,6 +226,13 @@ impl Client {
 
     pub fn get(&self, path: &str, params: &[(&str, &str)]) -> Result<Value> {
         self.send(self.http.get(self.url(path)?).query(params), false)
+    }
+
+    pub fn app_definition(&self, id: &str, key: &str) -> Result<Value> {
+        self.get(
+            "/api/webapp/apiCallDemo",
+            &[("apiKey", key), ("webappId", id)],
+        )
     }
 
     pub fn media(&self, input: &str) -> Result<String> {

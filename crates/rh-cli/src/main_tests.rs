@@ -66,6 +66,34 @@ fn registry_path_accepts_the_global_database_override() {
 }
 
 #[test]
+fn registry_import_accepts_an_api_url_and_optional_local_metadata() {
+    let parsed = Cli::try_parse_from([
+        "rh",
+        "registry",
+        "import",
+        "https://www.runninghub.cn/openapi/v2/run/ai-app/2079168949203304450",
+        "--name",
+        "动作替换",
+        "--description",
+        "本地描述",
+        "--json",
+    ])
+    .unwrap();
+
+    assert!(parsed.json);
+    assert!(matches!(
+        parsed.command,
+        Command::Registry(registry_command::RegistryCommand::Import {
+            ref url,
+            name: Some(ref name),
+            description: Some(ref description),
+        }) if url.ends_with("/2079168949203304450")
+            && name == "动作替换"
+            && description == "本地描述"
+    ));
+}
+
+#[test]
 fn display_writes_json_and_reports_broken_pipes_without_panicking() {
     let mut output = Vec::new();
     display(&json!({"status":"ready"}), true, &mut output).unwrap();

@@ -62,6 +62,9 @@ cargo run -p rh-cli -- app run 应用ID --node "52:prompt=a dancer" --file "39:i
 
 # 供脚本或 CI 读取 JSON
 cargo run -p rh-cli -- --json model list --type image
+cargo run -p rh-cli -- registry import https://www.runninghub.cn/ai-detail/应用ID
+cargo run -p rh-cli -- registry list
+cargo run -p rh-cli -- registry show 应用ID
 ```
 
 也可安装独立可执行文件：`cargo install --path crates/rh-cli`。标准模型生成和应用运行会调用 RunningHub 服务，可能产生费用；`check`、列表和详情查询用于验证密钥及浏览能力。HTTP 行为、轮询、下载和错误处理的测试均使用本地 mock，不需要真实密钥或线上任务。

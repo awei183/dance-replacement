@@ -342,6 +342,69 @@ impl Registry {
         transaction.commit().map_err(database_error)
     }
 
+    pub fn import_app(&mut self, mut app: App) -> Result<(App, bool)> {
+        let by_remote = self.app_by_remote_id(&app.remote_id)?;
+        let by_name = self.app_by_name(&app.name)?;
+        let existing = match (by_remote, by_name) {
+            (Some(remote), Some(name)) if remote.id != name.id => {
+                return Err(Error::new(
+                    "APP_CONFLICT",
+                    "应用名称与远程应用 ID 分别属于两个已注册应用",
+                ));
+            }
+            (Some(app), _) | (_, Some(app)) => Some(app),
+            (None, None) => None,
+        };
+        let created = existing.is_none();
+        if let Some(existing) = existing {
+            app.id = existing.id;
+            app.active = existing.active;
+            app.max_concurrency = existing.max_concurrency;
+        }
+        self.upsert_app(&app)?;
+        Ok((app, created))
+    }
+
+    pub fn list_apps(&self) -> Result<Vec<App>> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT id FROM apps ORDER BY name COLLATE NOCASE, id")
+            .map_err(database_error)?;
+        let ids = statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(database_error)?
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(database_error)?;
+        ids.into_iter()
+            .map(|id| {
+                self.app(&id)?
+                    .ok_or_else(|| Error::new("DATABASE_ERROR", "注册库中的应用记录丢失"))
+            })
+            .collect()
+    }
+
+    pub fn app_by_name(&self, name: &str) -> Result<Option<App>> {
+        self.app_by("name", name)
+    }
+
+    pub fn app_by_remote_id(&self, remote_id: &str) -> Result<Option<App>> {
+        self.app_by("remote_id", remote_id)
+    }
+
+    fn app_by(&self, column: &str, value: &str) -> Result<Option<App>> {
+        let sql = format!("SELECT id FROM apps WHERE {column} = ?1");
+        let id = self
+            .connection
+            .query_row(&sql, [value], |row| row.get::<_, String>(0))
+            .optional()
+            .map_err(database_error)?;
+        id.map(|id| {
+            self.app(&id)?
+                .ok_or_else(|| Error::new("DATABASE_ERROR", "注册库中的应用记录丢失"))
+        })
+        .transpose()
+    }
+
     pub fn app(&self, id: &str) -> Result<Option<App>> {
         let row = self
             .connection

@@ -7,7 +7,12 @@ use axum::{
     routing::{get, post},
 };
 use dance_replacement_core::{RunningHub, Workflow};
-use serde::Serialize;
+use rh_cli::{
+    api::Client,
+    app_import,
+    registry::{App, Registry},
+};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -32,6 +37,7 @@ const VENDOR_BR: &[u8] = include_bytes!("../frontend/dist/vendor.js.br");
 #[derive(Clone)]
 struct AppState {
     tasks: Arc<Mutex<HashMap<String, TaskRecord>>>,
+    registry: Arc<Mutex<Registry>>,
     api_key: Option<String>,
     workflow: WorkflowConfig,
 }
@@ -57,6 +63,13 @@ struct Health {
     configured: bool,
 }
 
+#[derive(Deserialize)]
+struct AddAppRequest {
+    url: String,
+    name: Option<String>,
+    description: Option<String>,
+}
+
 #[derive(Debug)]
 struct Uploads {
     video: Option<PathBuf>,
@@ -72,8 +85,13 @@ impl Drop for Uploads {
 }
 
 pub async fn serve() {
+    let database_path = rh_cli::registry::configured_database_path(None)
+        .expect("无法解析 RunningHub 应用注册库路径");
     let state = AppState {
         tasks: Arc::new(Mutex::new(HashMap::new())),
+        registry: Arc::new(Mutex::new(
+            Registry::open(database_path).expect("无法打开 RunningHub 应用注册库"),
+        )),
         api_key: env::var("RUNNINGHUB_API_KEY")
             .ok()
             .filter(|value| !value.trim().is_empty()),
@@ -91,6 +109,7 @@ pub async fn serve() {
         .route("/app.js", get(script))
         .route("/vendor.js", get(vendor))
         .route("/api/health", get(health))
+        .route("/api/apps", get(apps).post(add_app))
         .route("/api/tasks", get(tasks))
         .route("/api/tasks", post(submit))
         .route("/api/tasks/{id}", get(task))
@@ -138,7 +157,7 @@ async fn vendor(headers: HeaderMap) -> Response {
 fn asset_response(content: &str, content_type: &'static str) -> Response {
     Response::builder()
         .header(header::CONTENT_TYPE, HeaderValue::from_static(content_type))
-        .header(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"))
+        .header(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))
         .body(Body::from(content.to_owned()))
         .expect("静态资源响应必须有效")
 }
@@ -160,10 +179,7 @@ fn compressed_asset_response(
     let mut response = Response::builder()
         .header(header::CONTENT_TYPE, HeaderValue::from_static(content_type))
         .header(header::VARY, HeaderValue::from_static("Accept-Encoding"));
-    response = response.header(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("public, max-age=86400, stale-while-revalidate=604800"),
-    );
+    response = response.header(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     if accepts_brotli {
         response = response.header(header::CONTENT_ENCODING, HeaderValue::from_static("br"));
         response
@@ -181,6 +197,53 @@ async fn health(State(state): State<AppState>) -> Json<Health> {
         status: "ready",
         configured: state.api_key.is_some() && state.workflow.is_ready(),
     })
+}
+
+async fn apps(State(state): State<AppState>) -> Result<Json<Vec<App>>, (StatusCode, Json<Value>)> {
+    let registry = state.registry.lock().expect("注册库锁不应中毒");
+    registry
+        .list_apps()
+        .map(Json)
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()))
+}
+
+async fn add_app(
+    State(state): State<AppState>,
+    Json(request): Json<AddAppRequest>,
+) -> Result<Json<App>, (StatusCode, Json<Value>)> {
+    let key = state.api_key.clone().ok_or_else(|| {
+        api_error(
+            StatusCode::PRECONDITION_FAILED,
+            "请先设置 RUNNINGHUB_API_KEY",
+        )
+    })?;
+    if request.url.trim().is_empty() {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "请输入 RunningHub 应用链接",
+        ));
+    }
+    let client = Client::new(&key, false)
+        .map_err(|error| api_error(StatusCode::BAD_GATEWAY, &error.to_string()))?;
+    let registry = state.registry.clone();
+    let url = request.url;
+    let name = request.name;
+    let description = request.description;
+    tokio::task::spawn_blocking(move || {
+        let mut registry = registry.lock().expect("注册库锁不应中毒");
+        app_import::import_app(
+            &mut registry,
+            &client,
+            &key,
+            &url,
+            name.as_deref(),
+            description.as_deref(),
+        )
+        .map(|(app, _)| Json(app))
+        .map_err(|error| api_error(StatusCode::BAD_GATEWAY, &error.to_string()))
+    })
+    .await
+    .map_err(|_| api_error(StatusCode::BAD_GATEWAY, "应用导入线程异常"))?
 }
 
 async fn tasks(State(state): State<AppState>) -> Json<Vec<TaskRecord>> {

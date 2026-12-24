@@ -38,6 +38,17 @@ pub(crate) enum RegistryCommand {
         #[arg(long = "param", value_name = "NAME=VALUE")]
         param: Vec<String>,
     },
+    /// 设置参数是否必填以及 select 参数的允许值。
+    SetParam {
+        app: String,
+        name: String,
+        #[arg(long, value_parser = clap::value_parser!(bool))]
+        required: Option<bool>,
+        #[arg(long = "choice", value_name = "VALUE")]
+        choice: Vec<String>,
+        #[arg(long, conflicts_with = "choice")]
+        clear_choices: bool,
+    },
     /// 重新读取远端节点定义并更新本地参数。
     Refresh { app: String },
     /// 软删除应用；保留参数和执行历史。
@@ -84,20 +95,42 @@ impl RegistryCommand {
                 .collect::<Result<Vec<_>>>()
                 .map(Value::Array),
             Self::History { app } => {
-                let app = find_app(registry, &app)?;
+                let app = registry.find_app(&app)?;
                 to_value(&registry.list_executions(&app.id)?)
             }
             Self::Params { app } => {
-                let app = find_app(registry, &app)?;
+                let app = registry.find_app(&app)?;
                 Ok(json!({"app": app.name, "parameters": app.parameters}))
             }
             Self::SetDefault { app, param } => {
-                let app = find_app(registry, &app)?;
-                let values = parse_values(&param)?;
+                let app = registry.find_app(&app)?;
+                let values = crate::assignment::parse_assignments(&param)?;
                 to_value(&registry.set_defaults(&app.id, &values)?)
             }
+            Self::SetParam {
+                app,
+                name,
+                required,
+                choice,
+                clear_choices,
+            } => {
+                let app = registry.find_app(&app)?;
+                let allowed_values = if clear_choices {
+                    Some(Vec::new())
+                } else if choice.is_empty() {
+                    None
+                } else {
+                    Some(
+                        choice
+                            .iter()
+                            .map(|value| crate::assignment::parse_cli_value(value))
+                            .collect(),
+                    )
+                };
+                to_value(&registry.configure_parameter(&app.id, &name, required, allowed_values)?)
+            }
             Self::Refresh { app } => {
-                let app = find_app(registry, &app)?;
+                let app = registry.find_app(&app)?;
                 let key = ctx.key()?;
                 let client = ctx.client()?;
                 let (app, summary) = app_import::refresh_app(registry, &client, key, &app)?;
@@ -107,57 +140,23 @@ impl RegistryCommand {
                 Ok(value)
             }
             Self::Delete { app } => {
-                let app = find_app(registry, &app)?;
+                let app = registry.find_app(&app)?;
                 to_value(&registry.set_app_active(&app.id, false)?)
             }
             Self::Restore { app } => {
-                let app = find_app(registry, &app)?;
+                let app = registry.find_app(&app)?;
                 to_value(&registry.set_app_active(&app.id, true)?)
             }
             Self::SetConcurrency {
                 app,
                 max_concurrency,
             } => {
-                let app = find_app(registry, &app)?;
+                let app = registry.find_app(&app)?;
                 to_value(&registry.set_max_concurrency(&app.id, max_concurrency)?)
             }
-            Self::Show { app } => {
-                let app = registry
-                    .app(&app)?
-                    .or(registry.app_by_name(&app)?)
-                    .or(registry.app_by_remote_id(&app)?)
-                    .ok_or_else(|| {
-                        rh_cli::Error::new("APP_NOT_FOUND", format!("未找到已注册应用：{app}"))
-                    })?;
-                to_value(&app)
-            }
+            Self::Show { app } => to_value(&registry.find_app(&app)?),
         }
     }
-}
-
-fn find_app(registry: &Registry, value: &str) -> Result<App> {
-    registry
-        .app(value)?
-        .or(registry.app_by_name(value)?)
-        .or(registry.app_by_remote_id(value)?)
-        .ok_or_else(|| rh_cli::Error::new("APP_NOT_FOUND", format!("未找到已注册应用：{value}")))
-}
-
-fn parse_values(items: &[String]) -> Result<Vec<(String, Value)>> {
-    items
-        .iter()
-        .map(|item| {
-            let (name, value) = item.split_once('=').ok_or_else(|| {
-                rh_cli::Error::new("INVALID_PARAM", format!("参数格式错误：{item}"))
-            })?;
-            let value = if let Ok(v) = serde_json::from_str(value) {
-                v
-            } else {
-                Value::String(value.into())
-            };
-            Ok((name.to_owned(), value))
-        })
-        .collect()
 }
 
 fn app_summary(app: &App) -> Result<Value> {

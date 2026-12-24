@@ -237,7 +237,7 @@ fn submitted_response_records_the_task_id_before_waiting_for_results() {
         .unwrap()
         .unwrap();
     assert_eq!(stored.task_id.as_deref(), Some("42"));
-    assert_eq!(stored.status, "running");
+    assert_eq!(stored.status, rh_cli::registry::ExecutionStatus::Running);
 }
 
 #[test]
@@ -287,6 +287,172 @@ fn file_overrides_literal_and_requires_uploaded_name() {
     temp.close().unwrap();
     let err = apply_modifications(&mut vec![], &[], &files, |_| panic!()).unwrap_err();
     assert_eq!(err.code, "FILE_NOT_FOUND");
+}
+
+#[test]
+fn registered_file_overrides_are_uploaded_before_direct_node_overrides() {
+    let temp = tempfile::NamedTempFile::new().unwrap();
+    let mut parameter = rh_cli::registry::AppParameter {
+        name: "video".into(),
+        node_id: "275".into(),
+        field_name: "video".into(),
+        parameter_type: rh_cli::registry::ParameterType::File,
+        required: true,
+        default_value: Some(json!("old.mp4")),
+        description: String::new(),
+        allowed_values: vec![],
+        active: true,
+    };
+    let mut resolved = vec![rh_cli::registry::ResolvedParameter {
+        parameter: parameter.clone(),
+        value: json!(temp.path().to_str().unwrap()),
+        overridden: true,
+    }];
+    let mut nodes = vec![json!({
+        "nodeId":"275",
+        "fieldName":"video",
+        "fieldType":"VIDEO",
+        "fieldValue":"old.mp4"
+    })];
+
+    apply_registered_parameters(&mut nodes, &resolved, |path| {
+        assert_eq!(path, temp.path());
+        Ok(json!({"fileName":"uploaded/video.mp4"}))
+    })
+    .unwrap();
+    assert_eq!(nodes[0]["fieldValue"], "uploaded/video.mp4");
+
+    nodes[0]["fieldValue"] = json!("old.mp4");
+    parameter.default_value = Some(json!("old.mp4"));
+    resolved[0].parameter = parameter;
+    resolved[0].value = json!("old.mp4");
+    resolved[0].overridden = false;
+    apply_registered_parameters(&mut nodes, &resolved, |_| {
+        panic!("remote default was uploaded")
+    })
+    .unwrap();
+    assert_eq!(nodes[0]["fieldValue"], "old.mp4");
+}
+
+#[test]
+fn app_run_accepts_json_parameters_video_and_repeated_image_shortcuts() {
+    let App::Run {
+        json_params,
+        video,
+        image,
+        ..
+    } = Cli::parse_from([
+        "app",
+        "run",
+        "动作替换",
+        "--json-params",
+        r#"{"prompt":"from-json"}"#,
+        "--video",
+        "dance.mp4",
+        "--image",
+        "person-a.png",
+        "--image",
+        "person-b.png",
+    ])
+    .command
+    else {
+        panic!()
+    };
+
+    assert_eq!(json_params.as_deref(), Some(r#"{"prompt":"from-json"}"#));
+    assert_eq!(video.as_deref(), Some("dance.mp4"));
+    assert_eq!(image, ["person-a.png", "person-b.png"]);
+
+    let mut app = rh_cli::registry::App::new("动作替换", "123456789012");
+    app.parameters = vec![
+        rh_cli::registry::AppParameter {
+            name: "prompt".into(),
+            node_id: "1".into(),
+            field_name: "prompt".into(),
+            parameter_type: rh_cli::registry::ParameterType::String,
+            required: false,
+            default_value: None,
+            description: String::new(),
+            allowed_values: vec![],
+            active: true,
+        },
+        rh_cli::registry::AppParameter {
+            name: "video".into(),
+            node_id: "275".into(),
+            field_name: "video".into(),
+            parameter_type: rh_cli::registry::ParameterType::File,
+            required: false,
+            default_value: None,
+            description: String::new(),
+            allowed_values: vec![],
+            active: true,
+        },
+        rh_cli::registry::AppParameter {
+            name: "image".into(),
+            node_id: "299".into(),
+            field_name: "image".into(),
+            parameter_type: rh_cli::registry::ParameterType::File,
+            required: false,
+            default_value: None,
+            description: String::new(),
+            allowed_values: vec![],
+            active: true,
+        },
+        rh_cli::registry::AppParameter {
+            name: "image-300".into(),
+            node_id: "300".into(),
+            field_name: "image".into(),
+            parameter_type: rh_cli::registry::ParameterType::File,
+            required: false,
+            default_value: None,
+            description: String::new(),
+            allowed_values: vec![],
+            active: true,
+        },
+    ];
+
+    assert_eq!(
+        shortcut_overrides(
+            &app,
+            Some("dance.mp4"),
+            &["person-a.png".into(), "person-b.png".into()]
+        )
+        .unwrap(),
+        [
+            ("video".into(), json!("dance.mp4")),
+            ("image".into(), json!("person-a.png")),
+            ("image-300".into(), json!("person-b.png")),
+        ]
+    );
+}
+
+#[test]
+fn failed_history_write_is_returned_without_hiding_the_original_error() {
+    let workspace = tempfile::tempdir().unwrap();
+    let database = workspace.path().join("rh.sqlite3");
+    let mut registry = rh_cli::registry::Registry::open(&database).unwrap();
+    let app = rh_cli::registry::App::new("动作替换", "123456789012");
+    registry.upsert_app(&app).unwrap();
+    let mut execution = rh_cli::registry::Execution::new(&app.id, json!({}));
+    registry.reserve_execution(&execution, None).unwrap();
+    let connection = rusqlite::Connection::open(&database).unwrap();
+    connection
+        .execute_batch(
+            "CREATE TRIGGER reject_execution_update
+             BEFORE UPDATE ON executions
+             BEGIN
+                 SELECT RAISE(ABORT, 'forced history failure');
+             END;",
+        )
+        .unwrap();
+
+    let remote = Error::new("TASK_FAILED", "remote task failed");
+    let history = mark_execution_failed(&mut registry, &mut execution, &remote).unwrap_err();
+    let combined = attach_history_error(remote, history);
+
+    assert_eq!(combined.code, "TASK_FAILED");
+    assert_eq!(combined.message, "remote task failed");
+    assert_eq!(combined.detail["history_error"]["code"], "DATABASE_ERROR");
 }
 
 #[test]
@@ -347,4 +513,33 @@ fn submit_checks_task_id_before_node_errors() {
     assert_eq!(err.detail, "bad node_errors");
     response["data"]["promptTips"] = json!({"node_errors":{}});
     assert!(check_submit(&response).is_ok());
+}
+
+#[test]
+fn per_run_json_parameters_and_cli_assignments_parse_into_override_layers() {
+    assert_eq!(
+        crate::assignment::parse_json_object(r#"{"prompt":"from-json","steps":12}"#).unwrap(),
+        [
+            ("prompt".to_owned(), json!("from-json")),
+            ("steps".to_owned(), json!(12)),
+        ]
+    );
+    assert_eq!(
+        crate::assignment::parse_assignments(&["prompt=from-cli".into(), "ratio=0.5".into()])
+            .unwrap(),
+        [
+            ("prompt".to_owned(), json!("from-cli")),
+            ("ratio".to_owned(), json!(0.5)),
+        ]
+    );
+    assert_eq!(
+        crate::assignment::parse_json_object("[]").unwrap_err().code,
+        "INVALID_PARAM"
+    );
+    assert_eq!(
+        crate::assignment::parse_assignments(&["missing-separator".into()])
+            .unwrap_err()
+            .code,
+        "INVALID_PARAM"
+    );
 }

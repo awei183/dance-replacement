@@ -3,7 +3,7 @@
 use clap::{Args, Subcommand};
 use serde_json::{Value, json};
 
-use crate::{Context, Error, Result};
+use crate::{Context, Error, Result, api::TaskTarget};
 
 #[path = "model_menu.rs"]
 mod menu;
@@ -140,8 +140,7 @@ impl Model {
                     &client,
                     response,
                     input.options.output.as_deref(),
-                    kind,
-                    false,
+                    TaskTarget::Model { kind },
                 )
             }
         }

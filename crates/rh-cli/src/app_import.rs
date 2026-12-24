@@ -1,3 +1,5 @@
+//! Import and refresh RunningHub AI application definitions.
+
 use std::collections::{HashMap, HashSet};
 
 use serde::Serialize;
@@ -13,18 +15,30 @@ use crate::{
 #[path = "app_import_tests.rs"]
 mod tests;
 
+/// Parsed remote application identity and editable node definitions.
 pub struct AppDefinition {
+    /// Remote application name when RunningHub provides one.
     pub name: Option<String>,
+    /// Remote node definitions returned by RunningHub.
     pub nodes: Vec<Value>,
 }
 
+/// Counts describing how a refresh reconciled local and remote parameters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct RefreshSummary {
+    /// New remote parameters added locally.
     pub added: usize,
+    /// Previously disabled parameters that returned remotely.
     pub reactivated: usize,
+    /// Local parameters that disappeared from the remote definition.
     pub disabled: usize,
 }
 
+/// Extract the first numeric RunningHub application ID with at least 12 digits.
+///
+/// # Errors
+///
+/// Returns `INVALID_WEBAPP_ID` when the input contains no such numeric ID.
 pub fn parse_webapp_id(value: &str) -> Result<&str> {
     value
         .split(|c: char| !c.is_ascii_digit())
@@ -37,6 +51,12 @@ pub fn parse_webapp_id(value: &str) -> Result<&str> {
         })
 }
 
+/// Parse a RunningHub application-definition response into editable nodes.
+///
+/// # Errors
+///
+/// Returns `APP_INFO_FAILED` for a non-zero remote status, or `NO_NODES` when
+/// no editable node definitions are present.
 pub fn parse_definition(mut response: Value) -> Result<AppDefinition> {
     if response["code"] != 0 {
         let mut error = Error::new(
@@ -67,6 +87,14 @@ pub fn parse_definition(mut response: Value) -> Result<AppDefinition> {
     Ok(AppDefinition { name, nodes })
 }
 
+/// Import an application by URL and persist its remote node definitions.
+///
+/// Re-importing the same remote application updates its existing local UUID.
+///
+/// # Errors
+///
+/// Returns errors from URL parsing, the RunningHub request, node parsing,
+/// credential checks, or SQLite persistence.
 pub fn import_app(
     registry: &mut Registry,
     client: &Client,
@@ -75,6 +103,7 @@ pub fn import_app(
     name: Option<&str>,
     description: Option<&str>,
 ) -> Result<(App, bool)> {
+    registry.forbid_secret(key);
     let remote_id = parse_webapp_id(url)?;
     let definition = parse_definition(client.app_definition(remote_id, key)?)?;
     let name = match name {
@@ -92,12 +121,22 @@ pub fn import_app(
     registry.import_app(app)
 }
 
+/// Re-read a registered application and reconcile changed or removed nodes.
+///
+/// Existing local names and defaults are retained, and removed parameters are
+/// disabled rather than deleted so execution history remains readable.
+///
+/// # Errors
+///
+/// Returns errors from the RunningHub request, node parsing, credential checks,
+/// or SQLite persistence.
 pub fn refresh_app(
     registry: &mut Registry,
     client: &Client,
     key: &str,
     app: &App,
 ) -> Result<(App, RefreshSummary)> {
+    registry.forbid_secret(key);
     let definition = parse_definition(client.app_definition(&app.remote_id, key)?)?;
     let remote_parameters = parameters_from_nodes(&definition.nodes)?;
     let (parameters, summary) = merge_parameters(&app.parameters, &remote_parameters)?;

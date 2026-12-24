@@ -3,7 +3,10 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use rh_cli::app_import::{parse_definition, parse_webapp_id};
+use rh_cli::{
+    api::TaskTarget,
+    app_import::{parse_definition, parse_webapp_id},
+};
 use serde_json::{Value, json};
 
 use crate::{Context, Error, Result, api::Client};
@@ -51,6 +54,19 @@ pub(crate) enum App {
         /// 参数覆盖，格式为 name=value，可重复。
         #[arg(long = "param", value_name = "NAME=VALUE")]
         param: Vec<String>,
+        /// 本次执行的 JSON 参数对象。
+        #[arg(
+            long = "json-params",
+            visible_alias = "params-json",
+            value_name = "JSON"
+        )]
+        json_params: Option<String>,
+        /// 视频文件快捷参数，映射到视频文件节点。
+        #[arg(long)]
+        video: Option<String>,
+        /// 图片文件快捷参数，可重复并依次映射到图片文件节点。
+        #[arg(long = "image")]
+        image: Vec<String>,
         /// 输出文件或目录。
         #[arg(short, long)]
         output: Option<String>,
@@ -91,99 +107,197 @@ impl App {
                 file,
                 instance_type,
                 param,
+                json_params,
+                video,
+                image,
                 output,
                 r#async,
                 max_concurrency,
-            } => {
-                let key = ctx.key()?;
-                let id = parse_webapp_id(&webapp)?;
-                let numeric_id = id.parse::<u64>().map_err(|_| invalid_id(&webapp))?;
-                let registered = registry.app_by_remote_id(id)?;
-                if let Some(app) = &registered {
-                    registry.ensure_execution_capacity(&app.id, max_concurrency)?;
-                }
-                let client = ctx.client()?;
-                let mut nodes = get_nodes(&client, key, id)?;
-                apply_modifications(&mut nodes, &node, &file, |path| client.upload(path))?;
-                if let Some(app) = &registered {
-                    let values = parse_values(&param)?;
-                    let resolved = registry.resolve_parameters(app, &values)?;
-                    for (parameter, value) in resolved {
-                        let text = value
-                            .as_str()
-                            .map(str::to_owned)
-                            .unwrap_or_else(|| value.to_string());
-                        upsert_node(&mut nodes, &parameter.node_id, &parameter.field_name, &text);
-                    }
-                } else if !param.is_empty() {
-                    return Err(Error::new(
-                        "APP_NOT_REGISTERED",
-                        "使用 --param 前请先导入应用",
-                    ));
-                }
-                let body = submit_body(key, numeric_id, nodes, &instance_type);
-                let mut execution = registered.as_ref().map(|app| {
-                    rh_cli::registry::Execution::new(
-                        &app.id,
-                        json!({"nodes": body["nodeInfoList"], "webappId": id}),
-                    )
-                });
-                if let Some(record) = &mut execution {
-                    record.started_at = Some(now_ms());
-                    registry.reserve_execution(record, max_concurrency)?;
-                }
-                if r#async {
-                    let task_id = match client.submit_async("/task/openapi/ai-app/run", &body) {
-                        Ok(task_id) => task_id,
-                        Err(error) => {
-                            mark_execution_failed_if_definitive(registry, &mut execution, &error);
-                            return Err(error);
-                        }
-                    };
-                    if let Some(mut record) = execution {
-                        record.task_id = Some(task_id.clone());
-                        record.status = "submitted".into();
-                        registry.upsert_execution(&record)?;
-                    }
-                    return Ok(json!({"task_id": task_id, "status": "submitted"}));
-                }
-                let response = match client.post("/task/openapi/ai-app/run", &body) {
-                    Ok(response) => response,
-                    Err(error) => {
-                        mark_execution_failed_if_definitive(registry, &mut execution, &error);
-                        return Err(error);
-                    }
-                };
-                if let Err(error) = check_submit(&response) {
-                    mark_execution_failed_if_definitive(registry, &mut execution, &error);
-                    return Err(error);
-                }
-                record_submitted_task(registry, &mut execution, &response)?;
-                let result = match ctx.finish(&client, response, output.as_deref(), "image", true) {
-                    Ok(result) => result,
-                    Err(error) => {
-                        mark_execution_failed_if_definitive(registry, &mut execution, &error);
-                        return Err(error);
-                    }
-                };
-                if let Some(mut record) = execution {
-                    record.task_id = result["task_id"].as_str().map(str::to_owned);
-                    record.status = "succeeded".into();
-                    record.outputs = result["files"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(Value::as_str)
-                        .map(str::to_owned)
-                        .collect();
-                    record.cost = result["cost"].as_str().map(str::to_owned);
-                    record.duration_ms = result["duration"].as_i64().map(|s| s * 1000);
-                    record.finished_at = Some(now_ms());
-                    registry.upsert_execution(&record)?;
-                }
-                Ok(result)
-            }
+            } => run_app(
+                ctx,
+                registry,
+                RunOptions {
+                    webapp,
+                    node,
+                    file,
+                    instance_type,
+                    param,
+                    json_params,
+                    video,
+                    image,
+                    output,
+                    r#async,
+                    max_concurrency,
+                },
+            ),
         }
+    }
+}
+
+struct RunOptions {
+    webapp: String,
+    node: Vec<String>,
+    file: Vec<String>,
+    instance_type: String,
+    param: Vec<String>,
+    json_params: Option<String>,
+    video: Option<String>,
+    image: Vec<String>,
+    output: Option<String>,
+    r#async: bool,
+    max_concurrency: Option<u32>,
+}
+
+fn run_app(
+    ctx: &Context,
+    registry: &mut rh_cli::registry::Registry,
+    options: RunOptions,
+) -> Result<Value> {
+    let key = ctx.key()?;
+    let (registered, id, numeric_id) = resolve_run_target(registry, &options.webapp)?;
+    if let Some(app) = &registered {
+        registry.ensure_execution_capacity(&app.id, options.max_concurrency)?;
+    }
+    let client = ctx.client()?;
+    let nodes = prepare_run_nodes(&client, key, &id, &registered, &options)?;
+    let body = submit_body(key, numeric_id, nodes, &options.instance_type);
+    let mut execution = registered.as_ref().map(|app| {
+        rh_cli::registry::Execution::new(
+            &app.id,
+            json!({"nodes": body["nodeInfoList"], "webappId": id}),
+        )
+    });
+    if let Some(record) = &mut execution {
+        record.started_at = Some(now_ms());
+        registry.reserve_execution(record, options.max_concurrency)?;
+    }
+    if options.r#async {
+        submit_async_run(registry, &client, &body, execution)
+    } else {
+        let app_name = registered
+            .as_ref()
+            .map_or(id.as_ref(), |app| app.name.as_str());
+        submit_sync_run(
+            ctx,
+            registry,
+            &client,
+            &body,
+            execution,
+            options.output.as_deref(),
+            app_name,
+        )
+    }
+}
+
+fn resolve_run_target(
+    registry: &rh_cli::registry::Registry,
+    selector: &str,
+) -> Result<(Option<rh_cli::registry::App>, String, u64)> {
+    let (registered, remote_selector) = registered_app_for_run(registry, selector)?;
+    let id = parse_webapp_id(&remote_selector)?.to_owned();
+    let numeric_id = id.parse::<u64>().map_err(|_| invalid_id(selector))?;
+    let registered = match registered {
+        Some(app) => Some(app),
+        None => registry.app_by_remote_id(&id)?,
+    };
+    Ok((registered, id, numeric_id))
+}
+
+fn prepare_run_nodes(
+    client: &Client,
+    key: &str,
+    id: &str,
+    registered: &Option<rh_cli::registry::App>,
+    options: &RunOptions,
+) -> Result<Vec<Value>> {
+    let mut nodes = get_nodes(client, key, id)?;
+    if let Some(app) = registered {
+        let mut values = match options.json_params.as_deref() {
+            Some(raw) => crate::assignment::parse_json_object(raw)?,
+            None => Vec::new(),
+        };
+        values.extend(crate::assignment::parse_assignments(&options.param)?);
+        values.extend(shortcut_overrides(
+            app,
+            options.video.as_deref(),
+            &options.image,
+        )?);
+        let resolved = app.resolve_parameters(&values)?;
+        apply_registered_parameters(&mut nodes, &resolved, |path| client.upload(path))?;
+    } else if !options.param.is_empty()
+        || options.json_params.is_some()
+        || options.video.is_some()
+        || !options.image.is_empty()
+    {
+        return Err(Error::new(
+            "APP_NOT_REGISTERED",
+            "使用参数覆盖或快捷参数前请先导入应用",
+        ));
+    }
+    apply_modifications(&mut nodes, &options.node, &options.file, |path| {
+        client.upload(path)
+    })?;
+    Ok(nodes)
+}
+
+fn submit_async_run(
+    registry: &mut rh_cli::registry::Registry,
+    client: &Client,
+    body: &Value,
+    execution: Option<rh_cli::registry::Execution>,
+) -> Result<Value> {
+    let mut execution = execution;
+    let task_id = match client.submit_async("/task/openapi/ai-app/run", body) {
+        Ok(task_id) => task_id,
+        Err(error) => return Err(fail_run(registry, &mut execution, error)),
+    };
+    if let Some(mut record) = execution {
+        record.mark_submitted(task_id.clone());
+        registry.upsert_execution(&record)?;
+    }
+    Ok(json!({"task_id": task_id, "status": "submitted"}))
+}
+
+fn submit_sync_run(
+    ctx: &Context,
+    registry: &mut rh_cli::registry::Registry,
+    client: &Client,
+    body: &Value,
+    execution: Option<rh_cli::registry::Execution>,
+    output: Option<&str>,
+    app_name: &str,
+) -> Result<Value> {
+    let mut execution = execution;
+    let response = match client.post("/task/openapi/ai-app/run", body) {
+        Ok(response) => response,
+        Err(error) => return Err(fail_run(registry, &mut execution, error)),
+    };
+    if let Err(error) = check_submit(&response) {
+        return Err(fail_run(registry, &mut execution, error));
+    }
+    record_submitted_task(registry, &mut execution, &response)?;
+    let result = match ctx.finish(client, response, output, TaskTarget::App { app_name }) {
+        Ok(result) => result,
+        Err(error) => return Err(fail_run(registry, &mut execution, error)),
+    };
+    if let Some(mut record) = execution {
+        record.mark_succeeded_from_result(&result, now_ms());
+        registry.upsert_execution(&record)?;
+    }
+    Ok(result)
+}
+
+fn registered_app_for_run(
+    registry: &rh_cli::registry::Registry,
+    selector: &str,
+) -> Result<(Option<rh_cli::registry::App>, String)> {
+    match registry.find_app(selector) {
+        Ok(app) => {
+            let remote = app.remote_id.clone();
+            Ok((Some(app), remote))
+        }
+        Err(error) if error.code == "APP_NOT_FOUND" => Ok((None, selector.to_owned())),
+        Err(error) => Err(error),
     }
 }
 
@@ -199,27 +313,45 @@ fn mark_execution_failed(
     registry: &mut rh_cli::registry::Registry,
     execution: &mut rh_cli::registry::Execution,
     error: &Error,
-) {
-    let finished_at = now_ms();
-    execution.status = "failed".into();
-    execution.error = Some(error.message.clone());
-    execution.finished_at = Some(finished_at);
-    execution.duration_ms = execution
-        .started_at
-        .map(|started_at| (finished_at - started_at).max(0));
-    let _ = registry.upsert_execution(execution);
+) -> Result<()> {
+    execution.mark_failed(error.message.clone(), now_ms());
+    registry.upsert_execution(execution)
 }
 
 fn mark_execution_failed_if_definitive(
     registry: &mut rh_cli::registry::Registry,
     execution: &mut Option<rh_cli::registry::Execution>,
     error: &Error,
-) {
+) -> Result<()> {
     if execution_error_is_definitive(error)
         && let Some(record) = execution
     {
-        mark_execution_failed(registry, record, error);
+        mark_execution_failed(registry, record, error)?;
     }
+    Ok(())
+}
+
+fn fail_run(
+    registry: &mut rh_cli::registry::Registry,
+    execution: &mut Option<rh_cli::registry::Execution>,
+    error: Error,
+) -> Error {
+    match mark_execution_failed_if_definitive(registry, execution, &error) {
+        Ok(()) => error,
+        Err(history) => attach_history_error(error, history),
+    }
+}
+
+fn attach_history_error(mut original: Error, history: Error) -> Error {
+    let original_detail = std::mem::replace(&mut original.detail, Value::Null);
+    original.detail = json!({
+        "original_detail": original_detail,
+        "history_error": {
+            "code": history.code,
+            "message": history.message,
+        }
+    });
+    original
 }
 
 fn execution_error_is_definitive(error: &Error) -> bool {
@@ -231,31 +363,13 @@ fn record_submitted_task(
     execution: &mut Option<rh_cli::registry::Execution>,
     response: &Value,
 ) -> Result<()> {
-    let task_id = response["data"]["taskId"]
-        .as_str()
-        .filter(|id| !id.is_empty())
-        .map(str::to_owned)
-        .or_else(|| response["data"]["taskId"].as_u64().map(|id| id.to_string()));
+    let task_id = rh_cli::api::task_id_from_response(response);
     let (Some(record), Some(task_id)) = (execution.as_mut(), task_id) else {
         return Ok(());
     };
-    record.task_id = Some(task_id);
-    record.status = "running".into();
+    record.mark_submitted(task_id);
+    record.mark_running();
     registry.upsert_execution(record)
-}
-
-fn parse_values(items: &[String]) -> Result<Vec<(String, Value)>> {
-    items
-        .iter()
-        .map(|item| {
-            let (name, value) = item
-                .split_once('=')
-                .ok_or_else(|| Error::new("INVALID_PARAM", format!("参数格式错误：{item}")))?;
-            let value: Value =
-                serde_json::from_str(value).unwrap_or_else(|_| Value::String(value.into()));
-            Ok((name.to_owned(), value))
-        })
-        .collect()
 }
 
 fn invalid_id(value: &str) -> Error {
@@ -354,6 +468,89 @@ fn upsert_node(nodes: &mut Vec<Value>, id: &str, field: &str, value: &str) {
     } else {
         nodes.push(json!({"nodeId": id, "fieldName": field, "fieldValue": value}));
     }
+}
+
+fn apply_registered_parameters(
+    nodes: &mut Vec<Value>,
+    resolved: &[rh_cli::registry::ResolvedParameter],
+    mut upload: impl FnMut(&Path) -> Result<Value>,
+) -> Result<()> {
+    for item in resolved {
+        let mut text = item
+            .value
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| item.value.to_string());
+        if item.parameter.parameter_type == rh_cli::registry::ParameterType::File
+            && (item.overridden || Path::new(&text).is_file())
+        {
+            let path = expand_home(&text);
+            let data = upload(&path)?;
+            text = data["fileName"]
+                .as_str()
+                .filter(|name| !name.is_empty())
+                .ok_or_else(|| Error::new("UPLOAD_FAILED", "上传成功但响应中没有 fileName。"))?
+                .to_owned();
+        }
+        upsert_node(
+            nodes,
+            &item.parameter.node_id,
+            &item.parameter.field_name,
+            &text,
+        );
+    }
+    Ok(())
+}
+
+fn shortcut_overrides(
+    app: &rh_cli::registry::App,
+    video: Option<&str>,
+    images: &[String],
+) -> Result<Vec<(String, Value)>> {
+    let mut used = std::collections::HashSet::new();
+    let mut values = Vec::new();
+    if let Some(path) = video {
+        let parameter = file_shortcut_parameter(app, "video", &used).ok_or_else(|| {
+            Error::new("SHORTCUT_PARAMETER_NOT_FOUND", "应用没有可用的视频文件参数")
+        })?;
+        used.insert(parameter.name.clone());
+        values.push((parameter.name.clone(), json!(path)));
+    }
+    for path in images {
+        let parameter = file_shortcut_parameter(app, "image", &used).ok_or_else(|| {
+            Error::new("SHORTCUT_PARAMETER_NOT_FOUND", "应用没有足够的图片文件参数")
+        })?;
+        used.insert(parameter.name.clone());
+        values.push((parameter.name.clone(), json!(path)));
+    }
+    Ok(values)
+}
+
+fn file_shortcut_parameter<'a>(
+    app: &'a rh_cli::registry::App,
+    kind: &str,
+    used: &std::collections::HashSet<String>,
+) -> Option<&'a rh_cli::registry::AppParameter> {
+    let matching = |parameter: &&rh_cli::registry::AppParameter| {
+        parameter.active
+            && parameter.parameter_type == rh_cli::registry::ParameterType::File
+            && !used.contains(&parameter.name)
+            && (parameter.name.eq_ignore_ascii_case(kind)
+                || parameter.field_name.eq_ignore_ascii_case(kind))
+    };
+    app.parameters
+        .iter()
+        .filter(matching)
+        .chain(app.parameters.iter().filter(|parameter| {
+            parameter.active
+                && parameter.parameter_type == rh_cli::registry::ParameterType::File
+                && !used.contains(&parameter.name)
+        }))
+        .find(|parameter| {
+            !used.contains(&parameter.name)
+                && parameter.active
+                && parameter.parameter_type == rh_cli::registry::ParameterType::File
+        })
 }
 
 fn expand_home(value: &str) -> PathBuf {

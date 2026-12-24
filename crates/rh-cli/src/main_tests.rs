@@ -1,6 +1,6 @@
 use super::*;
 use clap::CommandFactory;
-use rh_cli::registry::{App, Execution};
+use rh_cli::registry::{App, Execution, ExecutionStatus};
 use std::io::{self, Write};
 
 struct ClosedPipe;
@@ -147,6 +147,36 @@ fn registry_lifecycle_commands_parse_app_selectors_and_concurrency_limits() {
 }
 
 #[test]
+fn registry_set_param_parses_required_flag_and_select_choices() {
+    let parsed = Cli::try_parse_from([
+        "rh",
+        "registry",
+        "set-param",
+        "动作替换",
+        "mode",
+        "--required",
+        "true",
+        "--choice",
+        "fast",
+        "--choice",
+        "slow",
+        "--json",
+    ])
+    .unwrap();
+
+    assert!(matches!(
+        parsed.command,
+        Command::Registry(registry_command::RegistryCommand::SetParam {
+            ref app,
+            ref name,
+            required: Some(true),
+            ref choice,
+            clear_choices: false,
+        }) if app == "动作替换" && name == "mode" && choice == &["fast", "slow"]
+    ));
+}
+
+#[test]
 fn task_status_updates_registered_execution_and_releases_concurrency_capacity() {
     let workspace = tempfile::tempdir().unwrap();
     let mut registry = Registry::open(workspace.path().join("rh.sqlite3")).unwrap();
@@ -154,7 +184,7 @@ fn task_status_updates_registered_execution_and_releases_concurrency_capacity() 
     registry.upsert_app(&app).unwrap();
     let mut execution = Execution::new(&app.id, json!({}));
     execution.task_id = Some("task-42".into());
-    execution.status = "submitted".into();
+    execution.status = ExecutionStatus::Submitted;
     registry.upsert_execution(&execution).unwrap();
 
     sync_execution_status(&mut registry, "task-42", &json!({"status":"SUCCESS"})).unwrap();
@@ -162,7 +192,7 @@ fn task_status_updates_registered_execution_and_releases_concurrency_capacity() 
 
     assert_eq!(
         registry.execution(&execution.id).unwrap().unwrap().status,
-        "succeeded"
+        ExecutionStatus::Succeeded
     );
     registry
         .reserve_execution(&Execution::new(&app.id, json!({})), None)
@@ -177,7 +207,7 @@ fn failed_task_status_records_the_remote_error_and_releases_capacity() {
     registry.upsert_app(&app).unwrap();
     let mut execution = Execution::new(&app.id, json!({}));
     execution.task_id = Some("task-43".into());
-    execution.status = "running".into();
+    execution.status = ExecutionStatus::Running;
     registry.upsert_execution(&execution).unwrap();
 
     sync_execution_status(
@@ -188,7 +218,7 @@ fn failed_task_status_records_the_remote_error_and_releases_capacity() {
     .unwrap();
 
     let failed = registry.execution(&execution.id).unwrap().unwrap();
-    assert_eq!(failed.status, "failed");
+    assert_eq!(failed.status, ExecutionStatus::Failed);
     assert_eq!(failed.error.as_deref(), Some("remote failed"));
     registry
         .reserve_execution(&Execution::new(&app.id, json!({})), None)

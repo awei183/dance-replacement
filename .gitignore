@@ -34,3 +34,6 @@ rh-output/
 
 # downloads
 downloads/
+
+# database and dataset
+.rh/

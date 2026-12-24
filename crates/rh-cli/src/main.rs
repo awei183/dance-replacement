@@ -18,6 +18,20 @@ use std::{
     process::ExitCode,
 };
 
+#[derive(Debug, Subcommand)]
+enum TaskCommand {
+    /// 查询远程任务状态（不等待）
+    Status { task_id: String },
+    /// 等待任务完成并下载结果
+    Fetch {
+        task_id: String,
+        #[arg(short, long)]
+        output: Option<String>,
+        #[arg(long, default_value = "image")]
+        kind: String,
+    },
+}
+
 #[derive(Parser)]
 #[command(
     name = "rh",
@@ -56,12 +70,27 @@ enum Command {
     /// 查询或运行 AI 应用
     #[command(subcommand)]
     App(app::App),
+    /// 查询和获取异步任务
+    #[command(subcommand)]
+    Task(TaskCommand),
     /// 管理本地应用注册库
     #[command(subcommand)]
     Registry(registry_command::RegistryCommand),
 }
 
 impl Context {
+    fn task(&self, command: TaskCommand) -> Result<Value> {
+        let client = self.client()?;
+        match command {
+            TaskCommand::Status { task_id } => client.task_status(&task_id),
+            TaskCommand::Fetch {
+                task_id,
+                output,
+                kind,
+            } => client.fetch_task(&task_id, output.as_deref(), &self.output_dir, &kind, false),
+        }
+    }
+
     fn client(&self) -> Result<api::Client> {
         api::Client::new(self.key()?, self.verbose)
     }
@@ -85,6 +114,7 @@ impl Context {
             Command::Registry(cmd) => cmd.run(self, &mut registry),
             Command::Image(cmd) => cmd.run(self),
             Command::Video(cmd) => cmd.run(self),
+            Command::Task(cmd) => self.task(cmd),
         }
     }
 }

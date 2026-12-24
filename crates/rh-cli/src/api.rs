@@ -212,6 +212,36 @@ impl Client {
             .map_err(|_| Error::new("DOWNLOAD_FAILED", "工作流结果下载失败"))
     }
 
+    /// Submit an asynchronous task and return its remote task ID without waiting.
+    pub fn submit_async(&self, path: &str, body: &Value) -> Result<String> {
+        let response = self.post(path, body)?;
+        task_id(&response).ok_or_else(|| {
+            self.with_detail("SUBMIT_FAILED", "提交成功但响应中没有 taskId。", response)
+        })
+    }
+
+    /// Query the current remote status of an asynchronous task.
+    pub fn task_status(&self, id: &str) -> Result<Value> {
+        self.post(QUERY, &json!({"taskId": id}))
+    }
+
+    /// Wait for an asynchronous task and download/collect its result.
+    pub fn fetch_task(
+        &self,
+        id: &str,
+        output: Option<&str>,
+        output_dir: &Path,
+        kind: &str,
+        app: bool,
+    ) -> Result<Value> {
+        let response = if app {
+            json!({"code": 0, "data": {"taskId": id}})
+        } else {
+            json!({"taskId": id})
+        };
+        self.finish(response, output, output_dir, kind, app)
+    }
+
     pub fn post(&self, path: &str, body: &Value) -> Result<Value> {
         let mut request = self
             .http
@@ -518,6 +548,17 @@ fn string_field<'a>(value: &'a Value, names: &[&str]) -> Option<&'a str> {
     names
         .iter()
         .find_map(|name| value[*name].as_str().filter(|s| !s.is_empty()))
+}
+
+fn task_id(value: &Value) -> Option<String> {
+    [
+        &value["taskId"],
+        &value["task_id"],
+        &value["data"]["taskId"],
+        &value["data"]["task_id"],
+    ]
+    .into_iter()
+    .find_map(scalar)
 }
 
 fn scalar(value: &Value) -> Option<String> {

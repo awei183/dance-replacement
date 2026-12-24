@@ -167,6 +167,29 @@ fn execution_and_outputs_round_trip_together() {
 }
 
 #[test]
+fn execution_history_lists_an_apps_runs_newest_first() {
+    let workspace = tempfile::tempdir().unwrap();
+    let mut registry = Registry::open(workspace.path().join("rh.sqlite3")).unwrap();
+    let app = App::new("动作迁移", "remote-app");
+    registry.upsert_app(&app).unwrap();
+    let other = App::new("其他应用", "other-app");
+    registry.upsert_app(&other).unwrap();
+
+    let mut older = Execution::new(&app.id, json!({"video": "old.mp4"}));
+    older.status = "succeeded".into();
+    let mut newest = Execution::new(&app.id, json!({"video": "new.mp4"}));
+    newest.status = "failed".into();
+    let unrelated = Execution::new(&other.id, json!({}));
+    registry.upsert_execution(&older).unwrap();
+    registry.upsert_execution(&newest).unwrap();
+    registry.upsert_execution(&unrelated).unwrap();
+
+    let history = registry.list_executions(&app.id).unwrap();
+
+    assert_eq!(history, vec![newest, older]);
+}
+
+#[test]
 fn execution_for_missing_app_is_rejected_by_foreign_key() {
     let workspace = tempfile::tempdir().unwrap();
     let mut registry = Registry::open(workspace.path().join("rh.sqlite3")).unwrap();

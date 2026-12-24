@@ -1,4 +1,7 @@
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use rh_cli::app_import::{parse_definition, parse_webapp_id};
 use serde_json::{Value, json};
@@ -51,6 +54,9 @@ pub(crate) enum App {
         /// 输出文件或目录。
         #[arg(short, long)]
         output: Option<String>,
+        /// 仅提交任务，不等待结果。
+        #[arg(long)]
+        r#async: bool,
     },
 }
 
@@ -83,6 +89,7 @@ impl App {
                 instance_type,
                 param,
                 output,
+                r#async,
             } => {
                 let key = ctx.key()?;
                 let id = parse_webapp_id(&webapp)?;
@@ -90,9 +97,10 @@ impl App {
                 let client = ctx.client()?;
                 let mut nodes = get_nodes(&client, key, id)?;
                 apply_modifications(&mut nodes, &node, &file, |path| client.upload(path))?;
-                if let Some(app) = registry.app_by_remote_id(id)? {
+                let registered = registry.app_by_remote_id(id)?;
+                if let Some(app) = &registered {
                     let values = parse_values(&param)?;
-                    let resolved = registry.resolve_parameters(&app, &values)?;
+                    let resolved = registry.resolve_parameters(app, &values)?;
                     for (parameter, value) in resolved {
                         let text = value
                             .as_str()
@@ -107,9 +115,46 @@ impl App {
                     ));
                 }
                 let body = submit_body(key, numeric_id, nodes, &instance_type);
+                let mut execution = registered.as_ref().map(|app| {
+                    rh_cli::registry::Execution::new(
+                        &app.id,
+                        json!({"nodes": body["nodeInfoList"], "webappId": id}),
+                    )
+                });
+                if let Some(record) = &mut execution {
+                    record.started_at = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .ok()
+                        .map(|d| d.as_millis() as i64);
+                    registry.upsert_execution(record)?;
+                }
+                if r#async {
+                    let task_id = client.submit_async("/task/openapi/ai-app/run", &body)?;
+                    if let Some(mut record) = execution {
+                        record.task_id = Some(task_id.clone());
+                        record.status = "submitted".into();
+                        registry.upsert_execution(&record)?;
+                    }
+                    return Ok(json!({"task_id": task_id, "status": "submitted"}));
+                }
                 let response = client.post("/task/openapi/ai-app/run", &body)?;
                 check_submit(&response)?;
-                ctx.finish(&client, response, output.as_deref(), "image", true)
+                let result = ctx.finish(&client, response, output.as_deref(), "image", true)?;
+                if let Some(mut record) = execution {
+                    record.task_id = result["task_id"].as_str().map(str::to_owned);
+                    record.status = "succeeded".into();
+                    record.outputs = result["files"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect();
+                    record.cost = result["cost"].as_str().map(str::to_owned);
+                    record.duration_ms = result["duration"].as_i64().map(|s| s * 1000);
+                    registry.upsert_execution(&record)?;
+                }
+                Ok(result)
             }
         }
     }

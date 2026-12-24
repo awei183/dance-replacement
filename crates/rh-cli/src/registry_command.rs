@@ -30,6 +30,8 @@ pub(crate) enum RegistryCommand {
     },
     /// 查看应用参数。
     Params { app: String },
+    /// 查看应用执行历史。
+    History { app: String },
     /// 设置应用默认参数，格式为 name=value。
     SetDefault {
         app: String,
@@ -69,6 +71,10 @@ impl RegistryCommand {
                 .map(app_summary)
                 .collect::<Result<Vec<_>>>()
                 .map(Value::Array),
+            Self::History { app } => {
+                let app = find_app(registry, &app)?;
+                to_value(&registry.list_executions(&app.id)?)
+            }
             Self::Params { app } => {
                 let app = find_app(registry, &app)?;
                 Ok(json!({"app": app.name, "parameters": app.parameters}))

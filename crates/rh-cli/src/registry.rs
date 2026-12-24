@@ -635,6 +635,26 @@ impl Registry {
         transaction.commit().map_err(database_error)
     }
 
+    pub fn list_executions(&self, app_id: &str) -> Result<Vec<Execution>> {
+        let mut statement = self
+            .connection
+            .prepare(
+                "SELECT id FROM executions WHERE app_id = ?1 ORDER BY created_at DESC, rowid DESC",
+            )
+            .map_err(database_error)?;
+        let ids = statement
+            .query_map([app_id], |row| row.get::<_, String>(0))
+            .map_err(database_error)?
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(database_error)?;
+        ids.into_iter()
+            .map(|id| {
+                self.execution(&id)?
+                    .ok_or_else(|| Error::new("DATABASE_ERROR", "注册库中的执行记录丢失"))
+            })
+            .collect()
+    }
+
     pub fn execution(&self, id: &str) -> Result<Option<Execution>> {
         let row = self
             .connection

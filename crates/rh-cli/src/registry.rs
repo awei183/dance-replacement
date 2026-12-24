@@ -233,6 +233,43 @@ pub struct Registry {
 }
 
 impl Registry {
+    pub fn resolve_parameters(
+        &self,
+        app: &App,
+        overrides: &[(String, Value)],
+    ) -> Result<Vec<(AppParameter, Value)>> {
+        let mut values = std::collections::HashMap::new();
+        for parameter in app.parameters.iter().filter(|p| p.active) {
+            if let Some(value) = &parameter.default_value {
+                values.insert(parameter.name.clone(), value.clone());
+            }
+        }
+        for (name, value) in overrides {
+            values.insert(name.clone(), value.clone());
+        }
+        let mut resolved = Vec::new();
+        for parameter in app.parameters.iter().filter(|p| p.active) {
+            let value = values.get(&parameter.name).cloned();
+            let Some(value) = value else {
+                if parameter.required {
+                    return Err(Error::new(
+                        "MISSING_PARAMETER",
+                        format!("缺少必填参数：{}", parameter.name),
+                    ));
+                }
+                continue;
+            };
+            validate_parameter(parameter, &value)?;
+            resolved.push((parameter.clone(), value));
+        }
+        for (name, _) in overrides {
+            if !app.parameters.iter().any(|p| p.name == *name) {
+                return Err(Error::new("UNKNOWN_PARAMETER", format!("未知参数：{name}")));
+            }
+        }
+        Ok(resolved)
+    }
+
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = std::path::absolute(path.as_ref())?;
         if let Some(parent) = path
@@ -257,6 +294,23 @@ impl Registry {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    pub fn set_defaults(&mut self, app_id: &str, values: &[(String, Value)]) -> Result<App> {
+        let mut app = self
+            .app(app_id)?
+            .ok_or_else(|| Error::new("APP_NOT_FOUND", "未找到已注册应用"))?;
+        for (name, value) in values {
+            let parameter = app
+                .parameters
+                .iter_mut()
+                .find(|p| p.name == *name)
+                .ok_or_else(|| Error::new("UNKNOWN_PARAMETER", format!("未知参数：{name}")))?;
+            validate_parameter(parameter, value)?;
+            parameter.default_value = Some(value.clone());
+        }
+        self.upsert_app(&app)?;
+        Ok(app)
     }
 
     pub fn upsert_app(&mut self, app: &App) -> Result<()> {
@@ -722,6 +776,54 @@ fn migrate(connection: &mut Connection) -> Result<()> {
             .map_err(database_error)?;
     }
     transaction.commit().map_err(database_error)
+}
+
+fn validate_parameter(parameter: &AppParameter, value: &Value) -> Result<()> {
+    let invalid = || {
+        Error::new(
+            "INVALID_PARAMETER",
+            format!("参数 {} 的值无效", parameter.name),
+        )
+    };
+    match parameter.parameter_type {
+        ParameterType::File => {
+            let path = value.as_str().ok_or_else(invalid)?;
+            if !Path::new(path).is_file() {
+                return Err(Error::new("FILE_NOT_FOUND", format!("文件不存在：{path}")));
+            }
+        }
+        ParameterType::String => {
+            if !value.is_string() {
+                return Err(invalid());
+            }
+        }
+        ParameterType::Integer => {
+            if value.as_i64().is_none() {
+                return Err(invalid());
+            }
+        }
+        ParameterType::Float => {
+            if value.as_f64().is_none() {
+                return Err(invalid());
+            }
+        }
+        ParameterType::Boolean => {
+            if !value.is_boolean() {
+                return Err(invalid());
+            }
+        }
+        ParameterType::Select => {
+            if !parameter.allowed_values.is_empty()
+                && !parameter
+                    .allowed_values
+                    .iter()
+                    .any(|allowed| allowed == value)
+            {
+                return Err(invalid());
+            }
+        }
+    }
+    Ok(())
 }
 
 fn database_error(error: rusqlite::Error) -> Error {

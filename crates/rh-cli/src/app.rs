@@ -1,0 +1,277 @@
+use std::path::{Path, PathBuf};
+
+use serde_json::{Value, json};
+
+use crate::{Context, Error, Result, api::Client};
+
+#[cfg(test)]
+#[path = "app_tests.rs"]
+mod tests;
+
+/// 浏览和运行 RunningHub AI 应用。
+#[derive(Debug, clap::Subcommand)]
+pub(crate) enum App {
+    /// 浏览 AI 应用列表。
+    List {
+        /// RECOMMEND/HOTTEST/NEWEST。
+        #[arg(long, default_value = "RECOMMEND")]
+        sort: String,
+        /// 每页数量，最大 50。
+        #[arg(long, default_value_t = 10, allow_negative_numbers = true)]
+        size: i64,
+        /// 页码。
+        #[arg(long, default_value_t = 1, allow_negative_numbers = true)]
+        page: i64,
+        /// HOTTEST 热度窗口天数。
+        #[arg(long, default_value_t = 7, allow_negative_numbers = true)]
+        days: i64,
+    },
+    /// 查看可修改节点。
+    Info {
+        /// webappId 或 AI 应用 URL。
+        webapp: String,
+    },
+    /// 运行 AI 应用。
+    Run {
+        /// webappId 或 AI 应用 URL。
+        webapp: String,
+        /// 设置节点：nodeId:fieldName=value，可重复。
+        #[arg(long)]
+        node: Vec<String>,
+        /// 上传文件并设置节点：nodeId:fieldName=/path，可重复。
+        #[arg(long)]
+        file: Vec<String>,
+        /// default 或 plus。
+        #[arg(long, default_value = "default")]
+        instance_type: String,
+        /// 输出文件或目录。
+        #[arg(short, long)]
+        output: Option<String>,
+    },
+}
+
+impl App {
+    pub(crate) fn run(self, ctx: &Context) -> Result<Value> {
+        match self {
+            Self::List {
+                sort,
+                size,
+                page,
+                days,
+            } => {
+                let body = list_body(&sort, size, page, days);
+                let response = ctx.client()?.post("/openapi/v2/aiapp/list", &body)?;
+                list_result(response, &sort, size, page)
+            }
+            Self::Info { webapp } => {
+                let id = parse_webapp_id(&webapp)?;
+                let nodes = get_nodes(&ctx.client()?, ctx.key()?, id)?;
+                Ok(json!({"webappId": id, "nodeCount": nodes.len(), "nodes": nodes}))
+            }
+            Self::Run {
+                webapp,
+                node,
+                file,
+                instance_type,
+                output,
+            } => {
+                let key = ctx.key()?;
+                let id = parse_webapp_id(&webapp)?;
+                let numeric_id = id.parse::<u64>().map_err(|_| invalid_id(&webapp))?;
+                let client = ctx.client()?;
+                let mut nodes = get_nodes(&client, key, id)?;
+                apply_modifications(&mut nodes, &node, &file, |path| client.upload(path))?;
+                let body = submit_body(key, numeric_id, nodes, &instance_type);
+                let response = client.post("/task/openapi/ai-app/run", &body)?;
+                check_submit(&response)?;
+                ctx.finish(&client, response, output.as_deref(), "image", true)
+            }
+        }
+    }
+}
+
+fn invalid_id(value: &str) -> Error {
+    Error::new(
+        "INVALID_WEBAPP_ID",
+        format!("无法从输入中解析 webappId：{value}"),
+    )
+}
+
+fn parse_webapp_id(value: &str) -> Result<&str> {
+    value
+        .split(|c: char| !c.is_ascii_digit())
+        .find(|digits| digits.len() >= 12)
+        .ok_or_else(|| invalid_id(value))
+}
+
+fn extract_webapp_id_from_invoke(example: &str) -> Option<&str> {
+    const PREFIX: &str = "/run/ai-app/";
+    example.match_indices(PREFIX).find_map(|(start, _)| {
+        let rest = &example[start + PREFIX.len()..];
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        (digits > 0).then_some(&rest[..digits])
+    })
+}
+
+fn list_body(sort: &str, size: i64, page: i64, days: i64) -> Value {
+    let mut body = json!({"current": page, "size": size.min(50), "sort": sort});
+    if sort == "HOTTEST" && days != 0 {
+        body["days"] = days.into();
+    }
+    body
+}
+
+fn check_response(response: &Value, code: &'static str, fallback: &str) -> Result<()> {
+    if response["code"] == 0 {
+        return Ok(());
+    }
+    let mut error = Error::new(code, response["msg"].as_str().unwrap_or(fallback));
+    error.detail = response.clone();
+    Err(error)
+}
+
+fn list_result(response: Value, sort: &str, size: i64, page: i64) -> Result<Value> {
+    check_response(&response, "LIST_FAILED", "获取 AI 应用列表失败。")?;
+    let data = &response["data"];
+    let number = |key: &str, default: i64| {
+        data[key]
+            .as_i64()
+            .or_else(|| data[key].as_str()?.trim().parse().ok())
+            .unwrap_or(default)
+    };
+    let mut apps = Vec::new();
+    for record in data["records"].as_array().into_iter().flatten() {
+        let id = record["invokeExample"]
+            .as_str()
+            .and_then(extract_webapp_id_from_invoke);
+        let mut app = json!({"webappId": id});
+        for key in ["title", "description", "cover"] {
+            app[key] = record.get(key).cloned().unwrap_or_else(|| json!(""));
+        }
+        apps.push(app);
+    }
+    Ok(json!({
+        "sort": sort, "page": number("current", page), "size": number("size", size),
+        "total": number("total", 0), "pages": number("pages", 0),
+        "hasNext": data.get("hasNext").cloned().unwrap_or(Value::Bool(false)),
+        "apps": apps,
+    }))
+}
+
+fn get_nodes(client: &Client, key: &str, id: &str) -> Result<Vec<Value>> {
+    let response = client.get(
+        "/api/webapp/apiCallDemo",
+        &[("apiKey", key), ("webappId", id)],
+    )?;
+    node_list(response)
+}
+
+fn node_list(mut response: Value) -> Result<Vec<Value>> {
+    check_response(&response, "APP_INFO_FAILED", "获取 AI 应用节点失败。")?;
+    response
+        .get_mut("data")
+        .and_then(|data| data.get_mut("nodeInfoList"))
+        .and_then(Value::as_array_mut)
+        .filter(|nodes| !nodes.is_empty())
+        .map(std::mem::take)
+        .ok_or_else(|| {
+            Error::new(
+                "NO_NODES",
+                "这个 AI 应用没有返回可修改节点，请先在网页端成功运行一次。",
+            )
+        })
+}
+
+fn parse_node_arg(arg: &str) -> Result<(&str, &str, &str)> {
+    let invalid = || {
+        Error::new(
+            "INVALID_NODE_ARG",
+            format!("节点参数格式错误：{arg}，应为 nodeId:fieldName=value。"),
+        )
+    };
+    let (id, rest) = arg.split_once(':').ok_or_else(invalid)?;
+    let (field, value) = rest.split_once('=').ok_or_else(invalid)?;
+    Ok((id, field, value))
+}
+
+fn upsert_node(nodes: &mut Vec<Value>, id: &str, field: &str, value: &str) {
+    let target = nodes.iter_mut().find(|node| {
+        node["fieldName"] == field
+            && match &node["nodeId"] {
+                Value::String(s) => s == id,
+                Value::Number(n) => n.to_string() == id,
+                _ => false,
+            }
+    });
+    if let Some(node) = target {
+        node["fieldValue"] = value.into();
+    } else {
+        nodes.push(json!({"nodeId": id, "fieldName": field, "fieldValue": value}));
+    }
+}
+
+fn expand_home(value: &str) -> PathBuf {
+    let path = Path::new(value);
+    if let (Ok(rest), Some(home)) = (path.strip_prefix("~"), std::env::home_dir()) {
+        return home.join(rest);
+    }
+    path.to_owned()
+}
+
+fn apply_modifications(
+    nodes: &mut Vec<Value>,
+    node_args: &[String],
+    file_args: &[String],
+    mut upload: impl FnMut(&Path) -> Result<Value>,
+) -> Result<()> {
+    for arg in node_args {
+        let (id, field, value) = parse_node_arg(arg)?;
+        upsert_node(nodes, id, field, value);
+    }
+    for arg in file_args {
+        let (id, field, value) = parse_node_arg(arg)?;
+        let path = expand_home(value);
+        if !path.exists() {
+            return Err(Error::new(
+                "FILE_NOT_FOUND",
+                format!("文件不存在：{}", path.display()),
+            ));
+        }
+        let data = upload(&path)?;
+        let name = data["fileName"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| Error::new("UPLOAD_FAILED", "上传成功但响应中没有 fileName。"))?;
+        upsert_node(nodes, id, field, name);
+    }
+    Ok(())
+}
+
+fn submit_body(key: &str, id: u64, nodes: Vec<Value>, instance_type: &str) -> Value {
+    let mut body = json!({"apiKey": key, "webappId": id});
+    body["nodeInfoList"] = Value::Array(nodes);
+    if !instance_type.is_empty() && instance_type != "default" {
+        body["instanceType"] = instance_type.into();
+    }
+    body
+}
+
+fn check_submit(response: &Value) -> Result<()> {
+    check_response(response, "SUBMIT_FAILED", "提交 AI 应用失败。")?;
+    let data = &response["data"];
+    let id = &data["taskId"];
+    if id.is_null() || id == "" || id == 0 || id == false {
+        let mut error = Error::new("SUBMIT_FAILED", "提交成功但响应中没有 taskId。");
+        error.detail = response.clone();
+        return Err(error);
+    }
+    if let Some(tips) = data["promptTips"]
+        .as_str()
+        .filter(|s| s.contains("node_errors"))
+    {
+        let mut error = Error::new("NODE_ERRORS", "工作流节点校验失败。");
+        error.detail = tips.into();
+        return Err(error);
+    }
+    Ok(())
+}

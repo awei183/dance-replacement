@@ -3,3 +3,9 @@ name = "dance-replacement-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+
+[dependencies]
+rh-cli = { path = "../rh-cli" }
+serde_json = "1"
+tempfile = "3"
+thiserror = "2"

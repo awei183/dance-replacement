@@ -28,3 +28,6 @@ rustc-ice-*.txt
 .codex/
 graphify-out/
 .screenshots/
+
+# runninghub
+rh-output/

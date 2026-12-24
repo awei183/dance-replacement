@@ -5,4 +5,5 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+dance-replacement-core = { path = "../core" }
 dance-replacement-douyin = { path = "../douyin" }

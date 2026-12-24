@@ -1,0 +1,618 @@
+use std::fs::{self, File};
+use std::io::{Read, Seek, Write};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use base64::{Engine, engine::general_purpose::STANDARD};
+use reqwest::blocking::{Client as Http, RequestBuilder, multipart::Form};
+use reqwest::{Url, redirect::Policy};
+use serde_json::{Value, json};
+use tempfile::NamedTempFile;
+
+use crate::{Error, Result};
+
+#[cfg(test)]
+#[path = "api_tests.rs"]
+mod tests;
+
+const INLINE_LIMIT: u64 = 5 * 1024 * 1024;
+const QUERY: &str = "/openapi/v2/query";
+
+pub struct Client {
+    http: Http,
+    downloads: Http,
+    origin: String,
+    key: String,
+    verbose: bool,
+    sleep: fn(Duration),
+}
+
+impl Client {
+    pub fn new(key: &str, verbose: bool) -> Result<Self> {
+        let builder = || {
+            let builder = Http::builder().timeout(Duration::from_secs(60));
+            #[cfg(test)]
+            let builder = builder.no_proxy();
+            builder
+        };
+        let init_error = |_| Error::new("API_ERROR", "无法初始化 HTTP 客户端。");
+        // API requests can also contain credentials in the query or multipart body.
+        let http = builder()
+            .redirect(Policy::none())
+            .build()
+            .map_err(init_error)?;
+        let downloads = builder().referer(false).build().map_err(init_error)?;
+        Ok(Self {
+            http,
+            downloads,
+            origin: "https://www.runninghub.cn".into(),
+            key: key.into(),
+            verbose,
+            sleep: std::thread::sleep,
+        })
+    }
+
+    fn url(&self, path: &str) -> Result<String> {
+        if !path.starts_with('/') {
+            return Err(Error::new("API_ERROR", "API 路径必须以 / 开头。"));
+        }
+        Ok(format!("{}{path}", self.origin))
+    }
+
+    fn redact(&self, text: &str) -> String {
+        if self.key.is_empty() {
+            text.to_owned()
+        } else {
+            text.replace(&self.key, "****")
+        }
+    }
+
+    fn with_detail(&self, code: &'static str, message: &str, mut detail: Value) -> Error {
+        fn scrub(client: &Client, value: &mut Value) {
+            match value {
+                Value::String(s) => *s = client.redact(s),
+                Value::Array(items) => items.iter_mut().for_each(|v| scrub(client, v)),
+                Value::Object(map) => {
+                    for (k, v) in map {
+                        match k.to_ascii_lowercase().as_str() {
+                            "apikey" | "api_key" | "api-key" | "authorization" | "token" => {
+                                *v = json!("****")
+                            }
+                            _ => scrub(client, v),
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        scrub(self, &mut detail);
+        let mut error = Error::new(code, self.redact(message));
+        error.detail = detail;
+        error
+    }
+
+    fn send(&self, request: RequestBuilder, upload: bool) -> Result<Value> {
+        let network_error = |e: reqwest::Error| {
+            let reason = if e.is_timeout() {
+                "请求超时"
+            } else {
+                "网络请求失败"
+            };
+            Error::new(if upload { "UPLOAD_FAILED" } else { "API_ERROR" }, reason)
+        };
+        let response = request.send().map_err(network_error)?;
+        let status = response.status();
+        if self.verbose {
+            eprintln!("RunningHub HTTP {status}");
+        }
+        let bytes = response.bytes().map_err(network_error)?;
+        let body = serde_json::from_slice::<Value>(&bytes);
+        if !status.is_success() {
+            let data = body.unwrap_or_default();
+            let raw = String::from_utf8_lossy(&bytes);
+            let message = string_field(&data, &["msg", "message"]).unwrap_or(&raw);
+            let combined = format!("{status} {} {message}", data["code"]).to_ascii_lowercase();
+            let msg = self.redact(message);
+            if ["auth", "401", "403", "token", "key"]
+                .iter()
+                .any(|s| combined.contains(*s))
+            {
+                return Err(self.with_detail(
+                    "AUTH_FAILED",
+                    &format!("API key 验证失败：{msg}"),
+                    json!({"manage_url":"https://www.runninghub.cn/enterprise-api/sharedApi"}),
+                ));
+            }
+            if insufficient(&combined) {
+                return Err(self.with_detail(
+                    "INSUFFICIENT_BALANCE",
+                    &format!("账户余额不足：{msg}"),
+                    json!({"recharge_url":"https://www.runninghub.cn/vip-rights/4"}),
+                ));
+            }
+            return Err(Error::new(
+                "API_ERROR",
+                format!("RunningHub API 请求失败：{msg}"),
+            ));
+        }
+        body.map_err(|_| Error::new("API_ERROR", "RunningHub 返回了无效 JSON。"))
+    }
+
+    pub fn workflow_input(&self, path: &Path) -> Result<String> {
+        let data = self.upload_file(path, false)?;
+        string_field(&data, &["fileName"])
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| Error::new("UPLOAD_FAILED", "上传响应缺少文件名"))
+    }
+
+    pub fn submit_workflow(&self, id: &str, nodes: Value) -> Result<String> {
+        let body = self.post(
+            "/task/openapi/create",
+            &json!({"apiKey":self.key,"workflowId":id,"nodeInfoList":nodes}),
+        )?;
+        let code = body["code"]
+            .as_i64()
+            .ok_or_else(|| Error::new("API_ERROR", "工作流响应缺少状态码"))?;
+        if code != 0 {
+            return Err(Error::new(
+                "SUBMIT_FAILED",
+                format!("提交工作流失败，错误码：{code}"),
+            ));
+        }
+        string_field(&body["data"], &["taskId"])
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| Error::new("SUBMIT_FAILED", "工作流响应缺少任务 ID"))
+    }
+
+    pub fn workflow_outputs(&self, id: &str) -> Result<Value> {
+        let start = std::time::Instant::now();
+        loop {
+            let body = self.post(
+                "/task/openapi/outputs",
+                &json!({"apiKey":self.key,"taskId":id}),
+            )?;
+            match body["code"].as_i64() {
+                Some(0) => return Ok(body),
+                Some(804 | 813) => (),
+                Some(code) => {
+                    return Err(Error::new(
+                        "TASK_FAILED",
+                        format!("工作流任务失败，错误码：{code}"),
+                    ));
+                }
+                None => return Err(Error::new("API_ERROR", "工作流响应缺少状态码")),
+            }
+            if start.elapsed() >= Duration::from_secs(3600) {
+                return Err(Error::new("TIMEOUT", "等待超时，请用 fetch 继续查询"));
+            }
+            (self.sleep)(Duration::from_secs(5));
+        }
+    }
+
+    pub fn download_workflow_output(&self, raw: &str) -> Result<impl Read> {
+        let url = Url::parse(raw)
+            .ok()
+            .filter(|u| u.scheme() == "https")
+            .ok_or_else(|| Error::new("DOWNLOAD_FAILED", "无效的结果链接"))?;
+        // 结果可能托管在第三方存储，禁止重定向且不携带凭据。
+        self.downloads
+            .get(url)
+            .timeout(Duration::from_secs(600))
+            .send()
+            .and_then(|r| r.error_for_status())
+            .map_err(|_| Error::new("DOWNLOAD_FAILED", "工作流结果下载失败"))
+    }
+
+    pub fn post(&self, path: &str, body: &Value) -> Result<Value> {
+        let mut request = self
+            .http
+            .post(self.url(path)?)
+            .bearer_auth(&self.key)
+            .json(body);
+        if matches!(path, QUERY | "/task/openapi/outputs") {
+            request = request.timeout(Duration::from_secs(30));
+        }
+        self.send(request, false)
+    }
+
+    pub fn get(&self, path: &str, params: &[(&str, &str)]) -> Result<Value> {
+        self.send(self.http.get(self.url(path)?).query(params), false)
+    }
+
+    pub fn media(&self, input: &str) -> Result<String> {
+        self.media_with_upload(input, false)
+    }
+
+    pub fn media_with_upload(&self, input: &str, force: bool) -> Result<String> {
+        if input.starts_with("http://") || input.starts_with("https://") {
+            return Ok(input.into());
+        }
+        let path = expand_home(Path::new(input));
+        let size = fs::metadata(&path).map_err(|_| file_error(&path))?.len();
+        if force || size > INLINE_LIMIT {
+            let data = self.upload_file(&path, false)?;
+            return string_field(&data, &["download_url"])
+                .map(str::to_owned)
+                .ok_or_else(|| Error::new("UPLOAD_FAILED", "上传成功但响应中没有 download_url。"));
+        }
+        let bytes = fs::read(&path).map_err(|_| file_error(&path))?;
+        let ext = path
+            .extension()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_ascii_lowercase();
+        let mime = match ext.as_str() {
+            "jpg" | "jpeg" | "jpe" => "image/jpeg",
+            "webp" => "image/webp",
+            "gif" => "image/gif",
+            "bmp" => "image/bmp",
+            "tiff" | "tif" => "image/tiff",
+            "avif" => "image/avif",
+            "heic" => "image/heic",
+            "svg" => "image/svg+xml",
+            "mp4" => "video/mp4",
+            "mov" => "video/quicktime",
+            "webm" => "video/webm",
+            "mkv" => "video/x-matroska",
+            "avi" => "video/x-msvideo",
+            "mp3" => "audio/mpeg",
+            "m4a" => "audio/mp4",
+            "wav" => "audio/x-wav",
+            "flac" => "audio/flac",
+            "ogg" => "audio/ogg",
+            "aac" => "audio/aac",
+            "txt" => "text/plain",
+            "glb" => "model/gltf-binary",
+            _ => "image/png",
+        };
+        Ok(format!("data:{mime};base64,{}", STANDARD.encode(bytes)))
+    }
+
+    pub fn upload(&self, path: &Path) -> Result<Value> {
+        self.upload_file(&expand_home(path), true)
+    }
+
+    fn upload_file(&self, path: &Path, app: bool) -> Result<Value> {
+        let form = Form::new()
+            .file("file", path)
+            .map_err(|_| file_error(path))?;
+        let request = if app {
+            let form = form
+                .text("apiKey", self.key.clone())
+                .text("fileType", "input");
+            self.http
+                .post(self.url("/task/openapi/upload")?)
+                .multipart(form)
+        } else {
+            self.http
+                .post(self.url("/openapi/v2/media/upload/binary")?)
+                .bearer_auth(&self.key)
+                .multipart(form)
+        };
+        let mut response = self.send(request.timeout(Duration::from_secs(120)), true)?;
+        if response["code"] != 0 || (app && response["msg"] != "success") {
+            let msg = string_field(&response, &["msg", "message"]).unwrap_or("无错误信息");
+            return Err(Error::new(
+                "UPLOAD_FAILED",
+                format!("上传失败：{}", self.redact(msg)),
+            ));
+        }
+        if app && string_field(&response["data"], &["fileName"]).is_none() {
+            return Err(Error::new(
+                "UPLOAD_FAILED",
+                "上传成功但响应中没有 fileName。",
+            ));
+        }
+        Ok(response["data"].take())
+    }
+
+    fn poll(&self, id: &str) -> Result<Value> {
+        let body = json!({"taskId":id});
+        let mut failures = 0;
+        for elapsed in (5..=1200).step_by(5) {
+            (self.sleep)(Duration::from_secs(5));
+            let response = (0..3).find_map(|attempt| {
+                if attempt > 0 {
+                    (self.sleep)(Duration::from_secs(2));
+                }
+                self.post(QUERY, &body).ok()
+            });
+            let Some(response) = response else {
+                failures += 1;
+                if self.verbose {
+                    eprintln!("{elapsed}s NETWORK_RETRY");
+                }
+                if failures >= 5 {
+                    return Err(Error::new("API_ERROR", "连续多次轮询失败，任务状态未知。"));
+                }
+                continue;
+            };
+            failures = 0;
+            let status = response["status"].as_str().unwrap_or("UNKNOWN");
+            if self.verbose {
+                eprintln!("{elapsed}s {}", self.redact(status));
+            }
+            match status {
+                "SUCCESS" => return Ok(response),
+                "FAILED" => {
+                    let msg =
+                        self.redact(response["errorMessage"].as_str().unwrap_or("Unknown error"));
+                    let code = scalar(&response["errorCode"]).unwrap_or_default();
+                    if insufficient(&format!("{msg} {code}").to_ascii_lowercase()) {
+                        return Err(Error::new(
+                            "INSUFFICIENT_BALANCE",
+                            format!("任务失败：{msg}"),
+                        ));
+                    }
+                    return Err(Error::new(
+                        "TASK_FAILED",
+                        format!("任务失败：[{}] {msg}", self.redact(&code)),
+                    ));
+                }
+                _ => {}
+            }
+        }
+        Err(Error::new("TASK_TIMEOUT", "任务超过 1200s 仍未完成。"))
+    }
+
+    pub fn finish(
+        &self,
+        response: Value,
+        output: Option<&str>,
+        output_dir: &Path,
+        kind: &str,
+        app: bool,
+    ) -> Result<Value> {
+        let data = &response["data"];
+        if app && response["code"] != 0 {
+            let msg = response["msg"]
+                .as_str()
+                .unwrap_or("提交 AI 应用失败。")
+                .to_owned();
+            return Err(self.with_detail("SUBMIT_FAILED", &msg, response));
+        }
+        let id = if app {
+            scalar(&data["taskId"])
+        } else {
+            [
+                &response["taskId"],
+                &response["task_id"],
+                &data["taskId"],
+                &data["task_id"],
+            ]
+            .into_iter()
+            .find_map(scalar)
+        };
+        let Some(id) = id else {
+            return Err(self.with_detail(
+                "SUBMIT_FAILED",
+                "提交成功但响应中没有 taskId。",
+                response,
+            ));
+        };
+        if app
+            && data["promptTips"]
+                .as_str()
+                .is_some_and(|s| s.contains("node_errors"))
+        {
+            return Err(self.with_detail(
+                "NODE_ERRORS",
+                "工作流节点校验失败。",
+                data["promptTips"].clone(),
+            ));
+        }
+        let result = if !app
+            && response["status"] == "SUCCESS"
+            && response["results"]
+                .as_array()
+                .is_some_and(|a| !a.is_empty())
+        {
+            response
+        } else {
+            self.poll(&id)?
+        };
+        let Some(items) = result["results"].as_array().filter(|a| !a.is_empty()) else {
+            return Err(self.with_detail("TASK_FAILED", "任务完成但没有返回结果。", result));
+        };
+        let mut urls = Vec::new();
+        let mut texts = Vec::new();
+        for item in items {
+            if let Some(url) = string_field(item, &["url", "outputUrl"]) {
+                urls.push((url, string_field(item, &["outputType"])));
+            } else if let Some(text) = ["text", "content", "output"]
+                .iter()
+                .find_map(|k| scalar(&item[*k]))
+            {
+                texts.push(text);
+            }
+        }
+        if !app && urls.is_empty() && texts.is_empty() {
+            return Err(self.with_detail(
+                "TASK_FAILED",
+                "结果中没有可下载文件或文本。",
+                result["results"].clone(),
+            ));
+        }
+        let numbered = if app { urls.len() > 1 } else { items.len() > 1 };
+        let mut files = Vec::new();
+        for (i, (url, ext)) in urls.into_iter().enumerate() {
+            let ext = ext
+                .map(str::to_owned)
+                .unwrap_or_else(|| guess_ext(url, kind, app));
+            let path = output_path(output, output_dir, app, &ext, numbered.then_some(i + 1))?;
+            self.download(url, &path)?;
+            files.push(path.canonicalize()?.to_string_lossy().into_owned());
+        }
+        let usage = &result["usage"];
+        let cost = scalar(&usage["consumeMoney"]).or_else(|| {
+            let value = &usage["thirdPartyConsumeMoney"];
+            (!value.is_null()).then(|| {
+                value
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| value.to_string())
+            })
+        });
+        Ok(
+            json!({"files":files, "texts":texts, "cost":cost, "duration":usage["taskCostTime"], "task_id":id}),
+        )
+    }
+
+    fn download(&self, url: &str, path: &Path) -> Result<()> {
+        let failed = || Error::new("DOWNLOAD_FAILED", "下载失败。");
+        let url = Url::parse(url).map_err(|_| failed())?;
+        if !matches!(url.scheme(), "http" | "https")
+            || !url.username().is_empty()
+            || url.password().is_some()
+        {
+            return Err(failed());
+        }
+        let mut response = self
+            .downloads
+            .get(url)
+            .timeout(Duration::from_secs(300))
+            .send()
+            .map_err(|_| failed())?;
+        if !response.status().is_success() {
+            return Err(Error::new(
+                "DOWNLOAD_FAILED",
+                format!("下载失败：HTTP {}", response.status()),
+            ));
+        }
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let write_error = |_| {
+            Error::new(
+                "DOWNLOAD_FAILED",
+                format!("写入文件失败：{}", path.display()),
+            )
+        };
+        fs::create_dir_all(parent).map_err(write_error)?;
+        let mut tmp = NamedTempFile::new_in(parent).map_err(write_error)?;
+        response.copy_to(tmp.as_file_mut()).map_err(|_| failed())?;
+        patch_mov(tmp.as_file_mut()).map_err(write_error)?;
+        tmp.persist(path).map_err(|e| write_error(e.error))?;
+        Ok(())
+    }
+}
+
+fn string_field<'a>(value: &'a Value, names: &[&str]) -> Option<&'a str> {
+    names
+        .iter()
+        .find_map(|name| value[*name].as_str().filter(|s| !s.is_empty()))
+}
+
+fn scalar(value: &Value) -> Option<String> {
+    match value {
+        Value::String(s) if !s.is_empty() => Some(s.clone()),
+        Value::Number(n) if n.as_f64() != Some(0.0) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+fn insufficient(text: &str) -> bool {
+    ["balance", "insufficient", "余额", "credit"]
+        .iter()
+        .any(|s| text.contains(*s))
+}
+
+fn file_error(path: &Path) -> Error {
+    Error::new(
+        "FILE_NOT_FOUND",
+        format!("文件读取失败：{}", path.display()),
+    )
+}
+
+fn expand_home(path: &Path) -> PathBuf {
+    if let (Ok(rest), Some(home)) = (path.strip_prefix("~"), std::env::var_os("HOME")) {
+        return PathBuf::from(home).join(rest);
+    }
+    path.to_owned()
+}
+
+fn guess_ext(url: &str, kind: &str, app: bool) -> String {
+    if app {
+        return url
+            .split(['?', '#'])
+            .next()
+            .and_then(|s| s.rsplit('/').next())
+            .and_then(|s| s.rsplit_once('.'))
+            .map_or_else(|| "png".into(), |(_, ext)| ext.to_ascii_lowercase());
+    }
+    match kind {
+        "image" => "png",
+        "video" => "mp4",
+        "audio" => "mp3",
+        "3d" => "glb",
+        "string" => "txt",
+        _ => "bin",
+    }
+    .into()
+}
+
+fn output_path(
+    output: Option<&str>,
+    dir: &Path,
+    app: bool,
+    ext: &str,
+    index: Option<usize>,
+) -> Result<PathBuf> {
+    if ext.is_empty()
+        || !ext
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    {
+        return Err(Error::new("DOWNLOAD_FAILED", "无效的输出文件扩展名。"));
+    }
+    let default = if app { "app_result" } else { "result" };
+    let mut path = match output.filter(|s| !s.is_empty()) {
+        Some(s) => {
+            let path = expand_home(Path::new(s));
+            if path.is_dir() || s.ends_with(['/', '\\']) {
+                path.join(default)
+            } else {
+                path
+            }
+        }
+        None => dir.join(default),
+    };
+    let suffix = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .filter(|s| s.eq_ignore_ascii_case(ext))
+        .unwrap_or(ext);
+    let stem = path
+        .file_stem()
+        .ok_or_else(|| Error::new("DOWNLOAD_FAILED", "无效的输出路径。"))?
+        .to_string_lossy();
+    let name = match index {
+        Some(i) => format!("{stem}_{i}.{suffix}"),
+        None => format!("{stem}.{suffix}"),
+    };
+    path.set_file_name(name);
+    Ok(path)
+}
+
+fn patch_mov(file: &mut File) -> std::io::Result<()> {
+    file.rewind()?;
+    let mut header = Vec::with_capacity(64);
+    (&mut *file).take(64).read_to_end(&mut header)?;
+    if header.len() < 16 || &header[4..12] != b"ftypqt  " {
+        return Ok(());
+    }
+    let size = u32::from_be_bytes([header[0], header[1], header[2], header[3]]) as usize;
+    if !(16..=header.len()).contains(&size) {
+        return Ok(());
+    }
+    header[8..12].copy_from_slice(b"isom");
+    let brands = b"isomiso2avc1mp41";
+    let count = ((size - 16) / 4 * 4).min(brands.len());
+    header[16..16 + count].copy_from_slice(&brands[..count]);
+    header[16 + count..size].fill(0);
+    file.rewind()?;
+    file.write_all(&header[..size])
+}

@@ -1,7 +1,11 @@
 //! 下载公开的抖音视频。
 
 use regex::Regex;
-use reqwest::{Url, blocking::Client, redirect::Policy};
+use reqwest::{
+    Url,
+    blocking::{Client, Response},
+    redirect::Policy,
+};
 use serde_json::Value;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -164,12 +168,118 @@ fn page(client: &Client, url: Url) -> Result<(Url, String), Error> {
     Ok((final_url, html))
 }
 
-fn save(mut source: impl Read, path: &Path) -> Result<(), Error> {
+fn mp4_header(source: &mut impl Read) -> Result<[u8; 12], Error> {
     let mut header = [0; 12];
-    source.read_exact(&mut header)?;
+    let mut offset = 0;
+    while offset < header.len() {
+        match source.read(&mut header[offset..]) {
+            Ok(0) => return Err(Error::InvalidVideo),
+            Ok(bytes) => offset += bytes,
+            Err(err) => return Err(Error::Io(err)),
+        }
+    }
     if &header[4..8] != b"ftyp" {
         return Err(Error::InvalidVideo);
     }
+    Ok(header)
+}
+
+/// 可分块读取、不会将整个视频载入内存的抖音视频流。
+pub struct VideoStream<R = Response> {
+    response: R,
+    header: [u8; 12],
+    header_offset: usize,
+    video_id: String,
+}
+
+impl<R> VideoStream<R> {
+    /// 返回抖音作品 ID。
+    pub fn video_id(&self) -> &str {
+        &self.video_id
+    }
+}
+
+impl<R: Read> Read for VideoStream<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if buffer.is_empty() {
+            return Ok(0);
+        }
+        if self.header_offset < self.header.len() {
+            let remaining = &self.header[self.header_offset..];
+            let bytes = remaining.len().min(buffer.len());
+            buffer[..bytes].copy_from_slice(&remaining[..bytes]);
+            self.header_offset += bytes;
+            return Ok(bytes);
+        }
+        self.response.read(buffer)
+    }
+}
+
+fn video_sources(client: &Client, url: Url) -> Result<(String, String, Vec<Url>), Error> {
+    let (id, mut urls) = if let Some(id) = video_id(&url, "") {
+        (id, Vec::new())
+    } else {
+        let (resolved, html) = page(client, url)?;
+        (
+            video_id(&resolved, &html).ok_or(Error::InvalidLink)?,
+            playback(&html),
+        )
+    };
+    let share = format!("https://www.iesdouyin.com/share/video/{id}/");
+    if urls.is_empty() {
+        let url = Url::parse(&share).map_err(|_| Error::InvalidLink)?;
+        urls = playback(&page(client, url)?.1);
+    }
+    Ok((id, share, urls))
+}
+
+/// 打开公开视频并返回流式读取器，调用方可用 [`Read`] 分块处理视频。
+///
+/// # Examples
+///
+/// ```no_run
+/// use std::io::Read;
+///
+/// let mut video = dance_replacement_douyin::open_video(
+///     "https://www.douyin.com/video/123456",
+/// )?;
+/// let mut chunk = [0; 64 * 1024];
+/// let bytes = video.read(&mut chunk)?;
+/// println!("视频 {}，读取到 {bytes} 字节", video.video_id());
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub fn open_video(input: &str) -> Result<VideoStream, Error> {
+    let url = share_url(input)?;
+    let client = client()?;
+    let (id, share, urls) = video_sources(&client, url)?;
+    let mut last = Error::Unavailable;
+    for url in urls {
+        let response = client
+            .get(url)
+            .header("Referer", &share)
+            .send()
+            .and_then(|response| response.error_for_status());
+        match response {
+            Err(err) => last = Error::Http(err.without_url()),
+            Ok(mut response) => match mp4_header(&mut response) {
+                Ok(header) => {
+                    return Ok(VideoStream {
+                        response,
+                        header,
+                        header_offset: 0,
+                        video_id: id,
+                    });
+                }
+                Err(Error::InvalidVideo) => last = Error::InvalidVideo,
+                Err(err) => return Err(err),
+            },
+        }
+    }
+    Err(last)
+}
+
+fn save(mut source: impl Read, path: &Path) -> Result<(), Error> {
+    let header = mp4_header(&mut source)?;
     let mut file = NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
     file.write_all(&header)?;
     if io::copy(&mut source, &mut file)? == 0 {
@@ -182,90 +292,17 @@ fn save(mut source: impl Read, path: &Path) -> Result<(), Error> {
 
 /// 同步下载视频，默认保存为当前目录下的 `<视频 ID>.mp4`，不覆盖已有文件。
 pub fn download(input: &str, output: Option<&Path>) -> Result<PathBuf, Error> {
-    let url = share_url(input)?;
-    let client = client()?;
-    let (id, mut urls) = if let Some(id) = video_id(&url, "") {
-        (id, Vec::new())
-    } else {
-        let (resolved, html) = page(&client, url)?;
-        (
-            video_id(&resolved, &html).ok_or(Error::InvalidLink)?,
-            playback(&html),
-        )
-    };
+    let mut video = open_video(input)?;
+    let id = video.video_id();
     let path = output
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(format!("{id}.mp4")));
     if path.try_exists()? {
         return Err(io::Error::new(io::ErrorKind::AlreadyExists, "目标文件已存在").into());
     }
-    let share = format!("https://www.iesdouyin.com/share/video/{id}/");
-    if urls.is_empty() {
-        let url = Url::parse(&share).map_err(|_| Error::InvalidLink)?;
-        urls = playback(&page(&client, url)?.1);
-    }
-    let mut last = Error::Unavailable;
-    for url in urls {
-        let response = client
-            .get(url)
-            .header("Referer", &share)
-            .send()
-            .and_then(|r| r.error_for_status());
-        match response {
-            Err(err) => last = Error::Http(err.without_url()),
-            Ok(body) => match save(body, &path) {
-                Ok(()) => return Ok(path),
-                Err(Error::InvalidVideo) => last = Error::InvalidVideo,
-                Err(err) => return Err(err),
-            },
-        }
-    }
-    Err(last)
+    save(&mut video, &path)?;
+    Ok(path)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn accepts_share_text_and_video_links() {
-        let short = share_url("复制 https://v.douyin.com/abc/ 打开抖音").unwrap();
-        assert_eq!(
-            video_id(&short, r#"{"itemId":"42"}"#).as_deref(),
-            Some("42")
-        );
-        let long = share_url("https://www.douyin.com/video/123?x=1").unwrap();
-        assert_eq!(video_id(&long, "").as_deref(), Some("123"));
-        assert!(share_url("https://notdouyin.com/video/123").is_err());
-    }
-
-    #[test]
-    fn extracts_router_data_in_both_formats() {
-        let data = r#"{"loaderData":{"video_(id)/page":{"videoInfoRes":{"item_list":[{"video":{"play_addr":{"url_list":["https://bad.example/a","https://v.douyinvod.com/a"]}}}]}}}}"#;
-        for prefix in [
-            "<script id=\"_ROUTER_DATA\">",
-            "<script>window._ROUTER_DATA = ",
-        ] {
-            let urls = playback(&format!("{prefix}{data};</script>"));
-            assert_eq!(urls, [Url::parse("https://v.douyinvod.com/a").unwrap()]);
-        }
-    }
-
-    #[test]
-    fn decodes_escaped_play_addr() {
-        let urls = playback(r#"playAddr: [{"src":"https:\u002F\u002Fv.douyinvod.com/a"}]"#);
-        assert_eq!(urls[0].as_str(), "https://v.douyinvod.com/a");
-    }
-
-    #[test]
-    fn rejects_html_and_preserves_existing_files() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("video.mp4");
-        assert!(save(&b"<html>error</html>"[..], &path).is_err());
-        assert!(!path.exists());
-        let bytes = b"\0\0\0\x14ftypisom12345678";
-        save(&bytes[..], &path).unwrap();
-        assert!(save(&b"\0\0\0\x14ftypisom87654321"[..], &path).is_err());
-        assert_eq!(std::fs::read(path).unwrap(), bytes);
-    }
-}
+mod tests;

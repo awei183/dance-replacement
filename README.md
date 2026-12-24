@@ -27,6 +27,25 @@ cargo run -q -- douyin 'https://www.douyin.com/video/视频ID' dance.mp4
 
 默认保存为当前目录下的 `<视频ID>.mp4`，不会覆盖已有文件。仅使用公开分享页提供的播放地址，不支持需要登录或验证的作品。
 
+后续分析程序也可以直接消费流，不必先把完整视频读入内存或保存为文件：
+
+```rust,no_run
+use std::io::Read;
+
+let mut video = dance_replacement_douyin::open_video(
+    "https://www.douyin.com/video/视频ID",
+)?;
+let mut chunk = [0; 64 * 1024];
+loop {
+    let bytes = video.read(&mut chunk)?;
+    if bytes == 0 {
+        break;
+    }
+    // 将 chunk[..bytes] 交给后续视频分析处理。
+}
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
 ## 工作区结构
 
 根目录的 [Cargo.toml](Cargo.toml) 将 `crates/*` 下的包纳入 Cargo 工作区，统一管理版本号、Rust Edition 和许可证。

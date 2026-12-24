@@ -115,9 +115,6 @@ pub fn import_app(
     app.source_url = url.into();
     app.description = description.unwrap_or_default().into();
     app.parameters = parameters_from_nodes(&definition.nodes)?;
-    if app_contains_key(&app, key) {
-        return Err(Error::new("API_KEY_FORBIDDEN", "API Key 不会写入注册库"));
-    }
     registry.import_app(app)
 }
 
@@ -142,9 +139,6 @@ pub fn refresh_app(
     let (parameters, summary) = merge_parameters(&app.parameters, &remote_parameters)?;
     let mut refreshed = app.clone();
     refreshed.parameters = parameters;
-    if app_contains_key(&refreshed, key) {
-        return Err(Error::new("API_KEY_FORBIDDEN", "API Key 不会写入注册库"));
-    }
     registry.upsert_app(&refreshed)?;
     Ok((refreshed, summary))
 }
@@ -354,35 +348,4 @@ fn invalid_node(message: &str, node: &Value) -> Error {
     let mut error = Error::new("INVALID_APP_NODE", format!("远程节点定义无效：{message}"));
     error.detail = node.clone();
     error
-}
-
-fn app_contains_key(app: &App, key: &str) -> bool {
-    if key.is_empty() {
-        return false;
-    }
-    let fields = [
-        app.name.as_str(),
-        app.remote_id.as_str(),
-        app.source_url.as_str(),
-        app.description.as_str(),
-    ];
-    fields.iter().any(|field| field.contains(key))
-        || app.parameters.iter().any(|parameter| {
-            [
-                parameter.name.as_str(),
-                parameter.node_id.as_str(),
-                parameter.field_name.as_str(),
-                parameter.description.as_str(),
-            ]
-            .iter()
-            .any(|field| field.contains(key))
-                || parameter
-                    .default_value
-                    .as_ref()
-                    .is_some_and(|value| value.as_str().is_some_and(|text| text.contains(key)))
-                || parameter
-                    .remote_default
-                    .as_ref()
-                    .is_some_and(|value| value.as_str().is_some_and(|text| text.contains(key)))
-        })
 }

@@ -20,6 +20,12 @@ export RUNNINGHUB_IMAGE_NODE='10'
 
 ## 运行
 
+启动本地舞台控制台并自动打开浏览器：
+
+```bash
+cargo run -p dance-replacement -- web
+```
+
 仅使用有权上传和替换的素材。已有本地视频可跳过第一步。`replace` 会将两个文件上传到 RunningHub 并提交可能计费的任务。
 
 ```bash

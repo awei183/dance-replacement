@@ -1,0 +1,22 @@
+[package]
+name = "dance-replacement-web"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Web control surface for Dance Replacement"
+
+[[bin]]
+name = "dance-replacement-web"
+path = "src/main.rs"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+axum = { version = "0.8", features = ["multipart"] }
+dance-replacement-core = { path = "../core" }
+rh-cli = { path = "../rh-cli" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["fs", "macros", "net", "rt-multi-thread"] }
+uuid = { version = "1", features = ["v4"] }

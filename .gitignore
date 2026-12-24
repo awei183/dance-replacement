@@ -37,3 +37,7 @@ downloads/
 
 # database and dataset
 .rh/
+
+# frontend dependencies
+node_modules/
+dist/

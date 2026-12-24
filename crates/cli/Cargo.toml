@@ -7,3 +7,5 @@ license.workspace = true
 [dependencies]
 dance-replacement-core = { path = "../core" }
 dance-replacement-douyin = { path = "../douyin" }
+dance-replacement-web = { path = "../web" }
+tokio = { version = "1", features = ["net", "rt-multi-thread", "time"] }

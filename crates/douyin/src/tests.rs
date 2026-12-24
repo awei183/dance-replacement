@@ -39,20 +39,69 @@ fn accepts_share_text_and_video_links() {
 
 #[test]
 fn extracts_router_data_in_both_formats() {
-    let data = r#"{"loaderData":{"video_(id)/page":{"videoInfoRes":{"item_list":[{"video":{"play_addr":{"url_list":["https://bad.example/a","https://v.douyinvod.com/a"]}}}]}}}}"#;
+    let data = r#"{"loaderData":{"video_(id)/page":{"videoInfoRes":{"item_list":[{"video":{"download_addr":{"url_list":["https://v.douyinvod.com/download"]},"play_addr":{"url_list":["https://v.douyinvod.com/play"]}}}]}}}}"#;
     for prefix in [
         "<script id=\"_ROUTER_DATA\">",
         "<script>window._ROUTER_DATA = ",
     ] {
         let urls = playback(&format!("{prefix}{data};</script>"));
-        assert_eq!(urls, [Url::parse("https://v.douyinvod.com/a").unwrap()]);
+        assert_eq!(urls, [Url::parse("https://v.douyinvod.com/play").unwrap()]);
     }
 }
 
 #[test]
+fn prefers_highest_bitrate_playback_format() {
+    let data = r#"{"loaderData":{"page":{"videoInfoRes":{"item_list":[{"video":{"download_addr":{"url_list":["https://v.douyinvod.com/download"]},"bit_rate":[{"bit_rate":500000,"play_addr":{"url_list":["https://v.douyinvod.com/low"]}},{"bit_rate":1500000,"play_addr":{"url_list":["https://v.douyinvod.com/high"]}}]}}]}}}}"#;
+
+    let urls = playback(&format!("<script id=\"_ROUTER_DATA\">{data}</script>"));
+
+    assert_eq!(urls[0], Url::parse("https://v.douyinvod.com/high").unwrap());
+}
+
+#[test]
+fn falls_back_to_play_addr_when_clean_source_is_missing() {
+    let data = r#"{"loaderData":{"page":{"videoInfoRes":{"item_list":[{"video":{"play_addr":{"url_list":["https://v.douyinvod.com/watermarked"]}}}]}}}}"#;
+
+    assert_eq!(
+        playback(&format!("<script id=\"_ROUTER_DATA\">{data}</script>")),
+        [Url::parse("https://v.douyinvod.com/watermarked").unwrap()]
+    );
+}
+
+#[test]
 fn decodes_escaped_play_addr() {
-    let urls = playback(r#"playAddr: [{"src":"https:\u002F\u002Fv.douyinvod.com/a"}]"#);
-    assert_eq!(urls[0].as_str(), "https://v.douyinvod.com/a");
+    let urls = playback(
+        r#"playAddr: [{"src":"https:\u002F\u002Faweme.snssdk.com\u002Faweme\u002Fv1\u002Fplaywm\u002F?video_id=42"}]"#,
+    );
+    assert_eq!(
+        urls[0].as_str(),
+        "https://aweme.snssdk.com/aweme/v1/play/?video_id=42"
+    );
+}
+
+#[test]
+fn tries_high_quality_ratio_before_original_url() {
+    let urls =
+        media_urls("https://aweme.snssdk.com/aweme/v1/playwm/?video_id=42&ratio=720p&line=0")
+            .unwrap();
+
+    assert_eq!(urls.len(), 4);
+    assert_eq!(
+        urls[0].as_str(),
+        "https://aweme.snssdk.com/aweme/v1/play/?video_id=42&ratio=4k&line=0"
+    );
+    assert_eq!(
+        urls[1].as_str(),
+        "https://aweme.snssdk.com/aweme/v1/play/?video_id=42&ratio=2k&line=0"
+    );
+    assert_eq!(
+        urls[2].as_str(),
+        "https://aweme.snssdk.com/aweme/v1/play/?video_id=42&ratio=1080p&line=0"
+    );
+    assert_eq!(
+        urls[3].as_str(),
+        "https://aweme.snssdk.com/aweme/v1/play/?video_id=42&ratio=720p&line=0"
+    );
 }
 
 #[test]
@@ -65,6 +114,32 @@ fn rejects_html_and_preserves_existing_files() {
     save(&bytes[..], &path).unwrap();
     assert!(save(&b"\0\0\0\x14ftypisom87654321"[..], &path).is_err());
     assert_eq!(std::fs::read(path).unwrap(), bytes);
+}
+
+#[test]
+fn default_output_uses_douyin_directory_and_uuid_filename() {
+    let (path, metadata) = default_output();
+
+    assert_eq!(
+        path.parent().unwrap().parent().unwrap(),
+        Path::new("downloads/douyin")
+    );
+    assert_eq!(
+        path.file_name().and_then(|name| name.to_str()),
+        Some("video.mp4")
+    );
+    assert_eq!(
+        metadata.file_name().and_then(|name| name.to_str()),
+        Some("meta.json")
+    );
+    let name = path
+        .parent()
+        .unwrap()
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(Uuid::parse_str(name).is_ok());
 }
 
 #[test]
@@ -93,6 +168,7 @@ fn video_stream_yields_prefetched_header_then_reads_body_incrementally() {
         header: *b"\0\0\0\x14ftypisom",
         header_offset: 0,
         video_id: "123456".to_owned(),
+        metadata: Value::Null,
     };
     let mut output = Vec::new();
     let mut chunk = [0; 5];

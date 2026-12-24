@@ -11,6 +11,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tempfile::NamedTempFile;
+use uuid::Uuid;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -100,12 +101,43 @@ fn video_id(url: &Url, html: &str) -> Option<String> {
     Some(pattern.captures(html)?[1].to_owned())
 }
 
-fn media_url(raw: &str) -> Option<Url> {
+fn media_urls(raw: &str) -> Option<Vec<Url>> {
     let mut url = Url::parse(raw).ok()?;
     if url.scheme() == "http" {
         url.set_scheme("https").ok()?;
     }
-    allowed(&url, true).then_some(url)
+    if url.path().contains("/playwm/") {
+        let path = url.path().replace("/playwm/", "/play/");
+        url.set_path(&path);
+    }
+    if !allowed(&url, true) {
+        return None;
+    }
+    let mut urls = Vec::with_capacity(4);
+    if let Some(query) = url.query()
+        && query
+            .split('&')
+            .any(|pair| pair.split_once('=').is_some_and(|(key, _)| key == "ratio"))
+    {
+        for ratio in ["4k", "2k", "1080p"] {
+            let mut candidate = url.clone();
+            let candidate_query = query
+                .split('&')
+                .map(|pair| {
+                    pair.split_once('=')
+                        .filter(|(key, _)| *key == "ratio")
+                        .map_or_else(|| pair.to_owned(), |_| format!("ratio={ratio}"))
+                })
+                .collect::<Vec<String>>()
+                .join("&");
+            candidate.set_query(Some(&candidate_query));
+            if candidate != url {
+                urls.push(candidate);
+            }
+        }
+    }
+    urls.push(url);
+    Some(urls)
 }
 
 fn playback(html: &str) -> Vec<Url> {
@@ -133,14 +165,46 @@ fn playback(html: &str) -> Vec<Url> {
             continue;
         };
         for route in routes.values() {
-            if let Some(list) = route
-                .pointer("/videoInfoRes/item_list/0/video/play_addr/url_list")
+            let video = route.pointer("/videoInfoRes/item_list/0/video");
+            let Some(video) = video else {
+                continue;
+            };
+            let mut addresses = Vec::new();
+            for field in ["play_addr", "play_addr_h264", "play_addr_bytevc1"] {
+                if let Some(address) = video.get(field) {
+                    addresses.push(address);
+                }
+            }
+            let mut bit_rates: Vec<_> = video
+                .get("bit_rate")
                 .and_then(Value::as_array)
-            {
+                .into_iter()
+                .flatten()
+                .collect();
+            bit_rates.sort_by_key(|rate| {
+                std::cmp::Reverse(
+                    rate.get("bit_rate")
+                        .and_then(Value::as_u64)
+                        .unwrap_or_default(),
+                )
+            });
+            addresses.extend(
+                bit_rates
+                    .into_iter()
+                    .filter_map(|rate| rate.get("play_addr")),
+            );
+            if let Some(address) = video.get("download_addr") {
+                addresses.push(address);
+            }
+            for address in addresses {
+                let Some(list) = address.get("url_list").and_then(Value::as_array) else {
+                    continue;
+                };
                 let urls: Vec<_> = list
                     .iter()
                     .filter_map(Value::as_str)
-                    .filter_map(media_url)
+                    .filter_map(media_urls)
+                    .flatten()
                     .collect();
                 if !urls.is_empty() {
                     return urls;
@@ -151,9 +215,42 @@ fn playback(html: &str) -> Vec<Url> {
     let fallback = || {
         let pattern = Regex::new(r#"\bplayAddr"?\s*:\s*\[\s*\{\s*"src"\s*:\s*("[^"\n]+")"#).ok()?;
         let raw = serde_json::from_str::<String>(&pattern.captures(html)?[1]).ok()?;
-        media_url(&raw)
+        media_urls(&raw)
     };
-    fallback().into_iter().collect()
+    fallback().unwrap_or_default()
+}
+
+fn metadata(html: &str) -> Value {
+    for marker in [
+        "window._ROUTER_DATA",
+        "id=\"_ROUTER_DATA\"",
+        "id='_ROUTER_DATA'",
+    ] {
+        let Some((_, tail)) = html.split_once(marker) else {
+            continue;
+        };
+        let Some((script, _)) = tail.split_once("</script>") else {
+            continue;
+        };
+        let Some(start) = script.find('{') else {
+            continue;
+        };
+        let Some(Ok(data)) = serde_json::Deserializer::from_str(&script[start..])
+            .into_iter::<Value>()
+            .next()
+        else {
+            continue;
+        };
+        let Some(routes) = data["loaderData"].as_object() else {
+            continue;
+        };
+        for route in routes.values() {
+            if let Some(item) = route.pointer("/videoInfoRes/item_list/0") {
+                return item.clone();
+            }
+        }
+    }
+    Value::Null
 }
 
 fn page(client: &Client, url: Url) -> Result<(Url, String), Error> {
@@ -190,12 +287,18 @@ pub struct VideoStream<R = Response> {
     header: [u8; 12],
     header_offset: usize,
     video_id: String,
+    metadata: Value,
 }
 
 impl<R> VideoStream<R> {
     /// 返回抖音作品 ID。
     pub fn video_id(&self) -> &str {
         &self.video_id
+    }
+
+    /// 返回抖音页面提供的作品元数据。
+    pub fn metadata(&self) -> &Value {
+        &self.metadata
     }
 }
 
@@ -215,22 +318,25 @@ impl<R: Read> Read for VideoStream<R> {
     }
 }
 
-fn video_sources(client: &Client, url: Url) -> Result<(String, String, Vec<Url>), Error> {
-    let (id, mut urls) = if let Some(id) = video_id(&url, "") {
-        (id, Vec::new())
+fn video_sources(client: &Client, url: Url) -> Result<(String, String, Vec<Url>, Value), Error> {
+    let (id, mut urls, mut item) = if let Some(id) = video_id(&url, "") {
+        (id, Vec::new(), Value::Null)
     } else {
         let (resolved, html) = page(client, url)?;
         (
             video_id(&resolved, &html).ok_or(Error::InvalidLink)?,
             playback(&html),
+            metadata(&html),
         )
     };
     let share = format!("https://www.iesdouyin.com/share/video/{id}/");
     if urls.is_empty() {
         let url = Url::parse(&share).map_err(|_| Error::InvalidLink)?;
-        urls = playback(&page(client, url)?.1);
+        let html = page(client, url)?.1;
+        urls = playback(&html);
+        item = metadata(&html);
     }
-    Ok((id, share, urls))
+    Ok((id, share, urls, item))
 }
 
 /// 打开公开视频并返回流式读取器，调用方可用 [`Read`] 分块处理视频。
@@ -251,7 +357,7 @@ fn video_sources(client: &Client, url: Url) -> Result<(String, String, Vec<Url>)
 pub fn open_video(input: &str) -> Result<VideoStream, Error> {
     let url = share_url(input)?;
     let client = client()?;
-    let (id, share, urls) = video_sources(&client, url)?;
+    let (id, share, urls, metadata) = video_sources(&client, url)?;
     let mut last = Error::Unavailable;
     for url in urls {
         let response = client
@@ -268,6 +374,7 @@ pub fn open_video(input: &str) -> Result<VideoStream, Error> {
                         header,
                         header_offset: 0,
                         video_id: id,
+                        metadata,
                     });
                 }
                 Err(Error::InvalidVideo) => last = Error::InvalidVideo,
@@ -290,17 +397,35 @@ fn save(mut source: impl Read, path: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-/// 同步下载视频，默认保存为当前目录下的 `<视频 ID>.mp4`，不覆盖已有文件。
+fn default_output() -> (PathBuf, PathBuf) {
+    let directory = PathBuf::from("downloads")
+        .join("douyin")
+        .join(Uuid::new_v4().to_string());
+    (directory.join("video.mp4"), directory.join("meta.json"))
+}
+
+/// 同步下载视频和元数据，默认保存为
+/// `downloads/douyin/<UUID>/video.mp4` 与 `meta.json`，不覆盖已有文件。
 pub fn download(input: &str, output: Option<&Path>) -> Result<PathBuf, Error> {
     let mut video = open_video(input)?;
-    let id = video.video_id();
-    let path = output
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(format!("{id}.mp4")));
+    let (path, metadata_path) = output
+        .map(|path| (PathBuf::from(path), None))
+        .unwrap_or_else(|| {
+            let (video, metadata) = default_output();
+            (video, Some(metadata))
+        });
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
     if path.try_exists()? {
         return Err(io::Error::new(io::ErrorKind::AlreadyExists, "目标文件已存在").into());
     }
     save(&mut video, &path)?;
+    if let Some(metadata_path) = metadata_path {
+        let encoded = serde_json::to_vec_pretty(video.metadata())
+            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+        std::fs::write(metadata_path, encoded)?;
+    }
     Ok(path)
 }
 

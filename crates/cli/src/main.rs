@@ -19,7 +19,8 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
             return Ok(());
         }
         [cmd, link] | [cmd, link, _] if cmd == "douyin" => {
-            let path = dance_replacement_douyin::download(link,args.get(2).map(Path::new))?;
+            let path =
+                dance_replacement_douyin::download(link, args.get(2).map(Path::new))?;
             println!("已保存：{}", path.display());
             return Ok(());
         }

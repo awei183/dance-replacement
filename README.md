@@ -27,6 +27,12 @@ cargo run -q -- douyin 'https://v.douyin.com/分享码/' dance.mp4
 cargo run -q -- replace dance.mp4 person.png result.mp4
 ```
 
+`douyin` 会优先选择抖音页面提供的 `download_addr` 清晰播放地址，再回退到兼容用的 `play_addr`，并将抖音的 `playwm` 播放接口改为无水印的 `play` 接口。这样可避免下载链接自带的水印和作者片尾；若平台没有提供无水印源，则命令会回退到可用播放地址。
+
+不指定输出文件时，抖音视频和作品元数据会保存到当前工作目录的 `downloads/douyin/<UUID>/video.mp4` 与 `meta.json`，目录会自动创建；指定第二个参数则使用指定视频路径，保持原有行为。
+
+下载器会按 `4k`、`2k`、`1080p` 和页面原始档位的顺序尝试，始终优先请求作品能提供的最高清晰度；最终分辨率仍取决于作品上传源和抖音服务端。
+
 提交后会打印任务 ID，每 5 秒查询一次，约 1 小时后停止等待，不会取消远程任务。若中断或下载失败，使用原任务 ID 继续获取结果，不要重复提交：
 
 ```bash

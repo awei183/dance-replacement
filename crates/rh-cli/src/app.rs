@@ -51,6 +51,9 @@ pub(crate) enum App {
         /// 输出文件或目录。
         #[arg(short, long)]
         output: Option<String>,
+        /// 仅提交任务，不等待结果。
+        #[arg(long)]
+        r#async: bool,
     },
 }
 
@@ -83,6 +86,7 @@ impl App {
                 instance_type,
                 param,
                 output,
+                r#async,
             } => {
                 let key = ctx.key()?;
                 let id = parse_webapp_id(&webapp)?;
@@ -107,6 +111,10 @@ impl App {
                     ));
                 }
                 let body = submit_body(key, numeric_id, nodes, &instance_type);
+                if r#async {
+                    let task_id = client.submit_async("/task/openapi/ai-app/run", &body)?;
+                    return Ok(json!({"task_id": task_id, "status": "submitted"}));
+                }
                 let response = client.post("/task/openapi/ai-app/run", &body)?;
                 check_submit(&response)?;
                 ctx.finish(&client, response, output.as_deref(), "image", true)

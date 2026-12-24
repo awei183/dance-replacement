@@ -38,6 +38,18 @@ pub(crate) enum RegistryCommand {
         #[arg(long = "param", value_name = "NAME=VALUE")]
         param: Vec<String>,
     },
+    /// 重新读取远端节点定义并更新本地参数。
+    Refresh { app: String },
+    /// 软删除应用；保留参数和执行历史。
+    Delete { app: String },
+    /// 恢复已软删除的应用。
+    Restore { app: String },
+    /// 设置应用并发任务上限。
+    SetConcurrency {
+        app: String,
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+        max_concurrency: u32,
+    },
 }
 
 impl RegistryCommand {
@@ -83,6 +95,31 @@ impl RegistryCommand {
                 let app = find_app(registry, &app)?;
                 let values = parse_values(&param)?;
                 to_value(&registry.set_defaults(&app.id, &values)?)
+            }
+            Self::Refresh { app } => {
+                let app = find_app(registry, &app)?;
+                let key = ctx.key()?;
+                let client = ctx.client()?;
+                let (app, summary) = app_import::refresh_app(registry, &client, key, &app)?;
+                let mut value = to_value(&app)?;
+                value["status"] = json!("refreshed");
+                value["refresh"] = to_value(&summary)?;
+                Ok(value)
+            }
+            Self::Delete { app } => {
+                let app = find_app(registry, &app)?;
+                to_value(&registry.set_app_active(&app.id, false)?)
+            }
+            Self::Restore { app } => {
+                let app = find_app(registry, &app)?;
+                to_value(&registry.set_app_active(&app.id, true)?)
+            }
+            Self::SetConcurrency {
+                app,
+                max_concurrency,
+            } => {
+                let app = find_app(registry, &app)?;
+                to_value(&registry.set_max_concurrency(&app.id, max_concurrency)?)
             }
             Self::Show { app } => {
                 let app = registry
@@ -131,6 +168,7 @@ fn app_summary(app: &App) -> Result<Value> {
         "source_url": app.source_url,
         "description": app.description,
         "active": app.active,
+        "max_concurrency": app.max_concurrency,
         "node_count": app.parameters.len(),
     }))
 }

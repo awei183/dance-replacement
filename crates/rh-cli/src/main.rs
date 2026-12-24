@@ -16,6 +16,7 @@ use std::{
     io::{self, Write},
     path::PathBuf,
     process::ExitCode,
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 #[derive(Debug, Subcommand)]
@@ -79,15 +80,33 @@ enum Command {
 }
 
 impl Context {
-    fn task(&self, command: TaskCommand) -> Result<Value> {
+    fn task(&self, command: TaskCommand, registry: &mut Registry) -> Result<Value> {
         let client = self.client()?;
         match command {
-            TaskCommand::Status { task_id } => client.task_status(&task_id),
+            TaskCommand::Status { task_id } => {
+                let response = client.task_status(&task_id)?;
+                sync_execution_status(registry, &task_id, &response)?;
+                Ok(response)
+            }
             TaskCommand::Fetch {
                 task_id,
                 output,
                 kind,
-            } => client.fetch_task(&task_id, output.as_deref(), &self.output_dir, &kind, false),
+            } => {
+                match client.fetch_task(&task_id, output.as_deref(), &self.output_dir, &kind, false)
+                {
+                    Ok(result) => {
+                        sync_execution_result(registry, &task_id, &result)?;
+                        Ok(result)
+                    }
+                    Err(error) => {
+                        if !matches!(error.code, "API_ERROR" | "TASK_TIMEOUT") {
+                            mark_task_failed(registry, &task_id, &error)?;
+                        }
+                        Err(error)
+                    }
+                }
+            }
         }
     }
 
@@ -114,8 +133,90 @@ impl Context {
             Command::Registry(cmd) => cmd.run(self, &mut registry),
             Command::Image(cmd) => cmd.run(self),
             Command::Video(cmd) => cmd.run(self),
-            Command::Task(cmd) => self.task(cmd),
+            Command::Task(cmd) => self.task(cmd, &mut registry),
         }
+    }
+}
+
+fn sync_execution_status(registry: &mut Registry, task_id: &str, response: &Value) -> Result<()> {
+    let Some(mut execution) = registry.execution_by_task_id(task_id)? else {
+        return Ok(());
+    };
+    if matches!(
+        execution.status.as_str(),
+        "succeeded" | "failed" | "cancelled"
+    ) {
+        return Ok(());
+    }
+    match response["status"]
+        .as_str()
+        .unwrap_or_default()
+        .to_ascii_uppercase()
+        .as_str()
+    {
+        "SUCCESS" => {
+            execution.status = "succeeded".into();
+            execution.error = None;
+            mark_execution_finished(&mut execution);
+        }
+        "FAILED" | "CANCELLED" => {
+            execution.status = "failed".into();
+            execution.error = Some(
+                response["errorMessage"]
+                    .as_str()
+                    .filter(|message| !message.is_empty())
+                    .unwrap_or("任务失败")
+                    .into(),
+            );
+            mark_execution_finished(&mut execution);
+        }
+        "RUNNING" => execution.status = "running".into(),
+        "QUEUED" | "PENDING" => execution.status = "submitted".into(),
+        _ => {}
+    }
+    registry.upsert_execution(&execution)
+}
+
+fn sync_execution_result(registry: &mut Registry, task_id: &str, result: &Value) -> Result<()> {
+    let Some(mut execution) = registry.execution_by_task_id(task_id)? else {
+        return Ok(());
+    };
+    execution.status = "succeeded".into();
+    execution.error = None;
+    execution.outputs = result["files"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    execution.cost = result["cost"].as_str().map(str::to_owned);
+    execution.duration_ms = result["duration"].as_i64().map(|seconds| seconds * 1000);
+    mark_execution_finished(&mut execution);
+    registry.upsert_execution(&execution)
+}
+
+fn mark_task_failed(registry: &mut Registry, task_id: &str, error: &Error) -> Result<()> {
+    let Some(mut execution) = registry.execution_by_task_id(task_id)? else {
+        return Ok(());
+    };
+    execution.status = "failed".into();
+    execution.error = Some(error.message.clone());
+    mark_execution_finished(&mut execution);
+    registry.upsert_execution(&execution)
+}
+
+fn mark_execution_finished(execution: &mut rh_cli::registry::Execution) {
+    let finished_at = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or_default();
+    execution.finished_at = Some(finished_at);
+    if execution.duration_ms.is_none() {
+        execution.duration_ms = execution
+            .started_at
+            .map(|started_at| (finished_at - started_at).max(0));
     }
 }
 

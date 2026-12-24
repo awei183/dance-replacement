@@ -263,8 +263,21 @@ impl Registry {
             resolved.push((parameter.clone(), value));
         }
         for (name, _) in overrides {
-            if !app.parameters.iter().any(|p| p.name == *name) {
-                return Err(Error::new("UNKNOWN_PARAMETER", format!("未知参数：{name}")));
+            match app
+                .parameters
+                .iter()
+                .find(|parameter| parameter.name == *name)
+            {
+                None => {
+                    return Err(Error::new("UNKNOWN_PARAMETER", format!("未知参数：{name}")));
+                }
+                Some(parameter) if !parameter.active => {
+                    return Err(Error::new(
+                        "INACTIVE_PARAMETER",
+                        format!("参数已从远端删除并禁用：{name}"),
+                    ));
+                }
+                Some(_) => {}
             }
         }
         Ok(resolved)
@@ -309,6 +322,27 @@ impl Registry {
             validate_parameter(parameter, value)?;
             parameter.default_value = Some(value.clone());
         }
+        self.upsert_app(&app)?;
+        Ok(app)
+    }
+
+    pub fn set_app_active(&mut self, app_id: &str, active: bool) -> Result<App> {
+        let mut app = self
+            .app(app_id)?
+            .ok_or_else(|| Error::new("APP_NOT_FOUND", "未找到已注册应用"))?;
+        app.active = active;
+        self.upsert_app(&app)?;
+        Ok(app)
+    }
+
+    pub fn set_max_concurrency(&mut self, app_id: &str, max_concurrency: u32) -> Result<App> {
+        if max_concurrency == 0 {
+            return Err(Error::new("INVALID_CONCURRENCY", "应用并发上限必须大于 0"));
+        }
+        let mut app = self
+            .app(app_id)?
+            .ok_or_else(|| Error::new("APP_NOT_FOUND", "未找到已注册应用"))?;
+        app.max_concurrency = max_concurrency;
         self.upsert_app(&app)?;
         Ok(app)
     }
@@ -585,54 +619,33 @@ impl Registry {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(database_error)?;
-        transaction
-            .execute(
-                r#"
-                INSERT INTO executions (
-                    id, app_id, task_id, status, input_parameters, cost, duration_ms,
-                    error, started_at, finished_at
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
-                ON CONFLICT (id) DO UPDATE SET
-                    app_id = excluded.app_id,
-                    task_id = excluded.task_id,
-                    status = excluded.status,
-                    input_parameters = excluded.input_parameters,
-                    cost = excluded.cost,
-                    duration_ms = excluded.duration_ms,
-                    error = excluded.error,
-                    started_at = excluded.started_at,
-                    finished_at = excluded.finished_at,
-                    updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-                "#,
-                params![
-                    execution.id,
-                    execution.app_id,
-                    execution.task_id,
-                    execution.status,
-                    input_parameters,
-                    execution.cost,
-                    execution.duration_ms,
-                    execution.error,
-                    execution.started_at,
-                    execution.finished_at,
-                ],
-            )
-            .map_err(database_error)?;
-        transaction
-            .execute(
-                "DELETE FROM execution_outputs WHERE execution_id = ?1",
-                [&execution.id],
-            )
-            .map_err(database_error)?;
-        for (ordinal, path) in execution.outputs.iter().enumerate() {
-            transaction
-                .execute(
-                    "INSERT INTO execution_outputs (execution_id, ordinal, path) VALUES (?1, ?2, ?3)",
-                    params![execution.id, ordinal, path],
-                )
-                .map_err(database_error)?;
-        }
+        write_execution(&transaction, execution, &input_parameters)?;
         transaction.commit().map_err(database_error)
+    }
+
+    pub fn reserve_execution(
+        &mut self,
+        execution: &Execution,
+        max_concurrency_override: Option<u32>,
+    ) -> Result<()> {
+        reject_api_keys(&execution.input_parameters)?;
+        let input_parameters =
+            serde_json::to_string(&execution.input_parameters).map_err(json_error)?;
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(database_error)?;
+        check_execution_capacity(&transaction, &execution.app_id, max_concurrency_override)?;
+        write_execution(&transaction, execution, &input_parameters)?;
+        transaction.commit().map_err(database_error)
+    }
+
+    pub fn ensure_execution_capacity(
+        &self,
+        app_id: &str,
+        max_concurrency_override: Option<u32>,
+    ) -> Result<()> {
+        check_execution_capacity(&self.connection, app_id, max_concurrency_override)
     }
 
     pub fn list_executions(&self, app_id: &str) -> Result<Vec<Execution>> {
@@ -653,6 +666,28 @@ impl Registry {
                     .ok_or_else(|| Error::new("DATABASE_ERROR", "注册库中的执行记录丢失"))
             })
             .collect()
+    }
+
+    pub fn execution_by_task_id(&self, task_id: &str) -> Result<Option<Execution>> {
+        let id = self
+            .connection
+            .query_row(
+                r#"
+                SELECT id FROM executions
+                WHERE task_id = ?1
+                ORDER BY created_at DESC, rowid DESC
+                LIMIT 1
+                "#,
+                [task_id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(database_error)?;
+        id.map(|id| {
+            self.execution(&id)?
+                .ok_or_else(|| Error::new("DATABASE_ERROR", "注册库中的执行记录丢失"))
+        })
+        .transpose()
     }
 
     pub fn execution(&self, id: &str) -> Result<Option<Execution>> {
@@ -722,6 +757,110 @@ impl Registry {
             finished_at,
         }))
     }
+}
+
+fn check_execution_capacity(
+    connection: &Connection,
+    app_id: &str,
+    max_concurrency_override: Option<u32>,
+) -> Result<()> {
+    if max_concurrency_override == Some(0) {
+        return Err(Error::new("INVALID_CONCURRENCY", "应用并发上限必须大于 0"));
+    }
+    let app = connection
+        .query_row(
+            "SELECT active, max_concurrency FROM apps WHERE id = ?1",
+            [app_id],
+            |row| Ok((row.get::<_, bool>(0)?, row.get::<_, u32>(1)?)),
+        )
+        .optional()
+        .map_err(database_error)?
+        .ok_or_else(|| Error::new("APP_NOT_FOUND", "未找到已注册应用"))?;
+    if !app.0 {
+        return Err(Error::new(
+            "APP_INACTIVE",
+            "应用已软删除，请先执行 registry restore",
+        ));
+    }
+    let limit = max_concurrency_override.unwrap_or(app.1);
+    let running = connection
+        .query_row(
+            r#"
+            SELECT COUNT(*) FROM executions
+            WHERE app_id = ?1 AND status IN ('pending', 'submitted', 'running')
+            "#,
+            [app_id],
+            |row| row.get::<_, i64>(0),
+        )
+        .map_err(database_error)?;
+    if running >= i64::from(limit) {
+        let mut error = Error::new(
+            "CONCURRENCY_LIMIT",
+            format!("应用已有 {running} 个运行中任务，达到并发上限 {limit}"),
+        );
+        error.detail = serde_json::json!({
+            "app_id": app_id,
+            "running": running,
+            "limit": limit,
+        });
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn write_execution(
+    transaction: &rusqlite::Transaction<'_>,
+    execution: &Execution,
+    input_parameters: &str,
+) -> Result<()> {
+    transaction
+        .execute(
+            r#"
+            INSERT INTO executions (
+                id, app_id, task_id, status, input_parameters, cost, duration_ms,
+                error, started_at, finished_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+            ON CONFLICT (id) DO UPDATE SET
+                app_id = excluded.app_id,
+                task_id = excluded.task_id,
+                status = excluded.status,
+                input_parameters = excluded.input_parameters,
+                cost = excluded.cost,
+                duration_ms = excluded.duration_ms,
+                error = excluded.error,
+                started_at = excluded.started_at,
+                finished_at = excluded.finished_at,
+                updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+            "#,
+            params![
+                execution.id,
+                execution.app_id,
+                execution.task_id,
+                execution.status,
+                input_parameters,
+                execution.cost,
+                execution.duration_ms,
+                execution.error,
+                execution.started_at,
+                execution.finished_at,
+            ],
+        )
+        .map_err(database_error)?;
+    transaction
+        .execute(
+            "DELETE FROM execution_outputs WHERE execution_id = ?1",
+            [&execution.id],
+        )
+        .map_err(database_error)?;
+    for (ordinal, path) in execution.outputs.iter().enumerate() {
+        transaction
+            .execute(
+                "INSERT INTO execution_outputs (execution_id, ordinal, path) VALUES (?1, ?2, ?3)",
+                params![execution.id, ordinal, path],
+            )
+            .map_err(database_error)?;
+    }
+    Ok(())
 }
 
 pub fn configured_database_path(explicit: Option<&Path>) -> Result<PathBuf> {

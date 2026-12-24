@@ -1,5 +1,6 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
+use serde::Serialize;
 use serde_json::Value;
 
 use crate::{
@@ -15,6 +16,13 @@ mod tests;
 pub struct AppDefinition {
     pub name: Option<String>,
     pub nodes: Vec<Value>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct RefreshSummary {
+    pub added: usize,
+    pub reactivated: usize,
+    pub disabled: usize,
 }
 
 pub fn parse_webapp_id(value: &str) -> Result<&str> {
@@ -82,6 +90,130 @@ pub fn import_app(
         return Err(Error::new("API_KEY_FORBIDDEN", "API Key 不会写入注册库"));
     }
     registry.import_app(app)
+}
+
+pub fn refresh_app(
+    registry: &mut Registry,
+    client: &Client,
+    key: &str,
+    app: &App,
+) -> Result<(App, RefreshSummary)> {
+    let definition = parse_definition(client.app_definition(&app.remote_id, key)?)?;
+    let remote_parameters = parameters_from_nodes(&definition.nodes)?;
+    let (parameters, summary) = merge_parameters(&app.parameters, &remote_parameters)?;
+    let mut refreshed = app.clone();
+    refreshed.parameters = parameters;
+    if app_contains_key(&refreshed, key) {
+        return Err(Error::new("API_KEY_FORBIDDEN", "API Key 不会写入注册库"));
+    }
+    registry.upsert_app(&refreshed)?;
+    Ok((refreshed, summary))
+}
+
+fn merge_parameters(
+    existing: &[AppParameter],
+    remote: &[AppParameter],
+) -> Result<(Vec<AppParameter>, RefreshSummary)> {
+    let existing_by_mapping = existing
+        .iter()
+        .enumerate()
+        .map(|(index, parameter)| {
+            (
+                (parameter.node_id.clone(), parameter.field_name.clone()),
+                index,
+            )
+        })
+        .collect::<HashMap<_, _>>();
+    let mut used_names = existing
+        .iter()
+        .map(|parameter| parameter.name.to_ascii_lowercase())
+        .collect::<HashSet<_>>();
+    let mut matched = vec![false; existing.len()];
+    let mut summary = RefreshSummary {
+        added: 0,
+        reactivated: 0,
+        disabled: 0,
+    };
+    let mut parameters = Vec::with_capacity(remote.len() + existing.len());
+
+    for remote_parameter in remote {
+        let mapping = (
+            remote_parameter.node_id.clone(),
+            remote_parameter.field_name.clone(),
+        );
+        if let Some(index) = existing_by_mapping.get(&mapping) {
+            if matched[*index] {
+                continue;
+            }
+            matched[*index] = true;
+            let current = &existing[*index];
+            let mut refreshed = current.clone();
+            refreshed.parameter_type = remote_parameter.parameter_type;
+            refreshed.description = remote_parameter.description.clone();
+            refreshed.active = true;
+            if refreshed
+                .default_value
+                .as_ref()
+                .is_some_and(|value| !default_matches_type(&refreshed, value))
+            {
+                refreshed.default_value = remote_parameter.default_value.clone();
+            }
+            if !current.active {
+                summary.reactivated += 1;
+            }
+            parameters.push(refreshed);
+            continue;
+        }
+
+        let mut added = remote_parameter.clone();
+        added.name = available_name(&added.field_name, &added.node_id, &used_names);
+        used_names.insert(added.name.to_ascii_lowercase());
+        summary.added += 1;
+        parameters.push(added);
+    }
+
+    for (index, current) in existing.iter().enumerate() {
+        if matched[index] {
+            continue;
+        }
+        let mut disabled = current.clone();
+        if disabled.active {
+            summary.disabled += 1;
+        }
+        disabled.active = false;
+        parameters.push(disabled);
+    }
+    Ok((parameters, summary))
+}
+
+fn default_matches_type(parameter: &AppParameter, value: &Value) -> bool {
+    match parameter.parameter_type {
+        ParameterType::File | ParameterType::String => value.is_string(),
+        ParameterType::Integer => value.as_i64().is_some(),
+        ParameterType::Float => value.as_f64().is_some(),
+        ParameterType::Boolean => value.is_boolean(),
+        ParameterType::Select => {
+            parameter.allowed_values.is_empty() || parameter.allowed_values.contains(value)
+        }
+    }
+}
+
+fn available_name(field_name: &str, node_id: &str, used_names: &HashSet<String>) -> String {
+    if !used_names.contains(&field_name.to_ascii_lowercase()) {
+        return field_name.to_owned();
+    }
+    let base = format!("{field_name}-{node_id}");
+    if !used_names.contains(&base.to_ascii_lowercase()) {
+        return base;
+    }
+    let mut ordinal = 2;
+    loop {
+        let candidate = format!("{base}-{ordinal}");
+        if !used_names.contains(&candidate.to_ascii_lowercase()) {
+            return candidate;
+        }
+        ordinal += 1;
+    }
 }
 
 fn parameter_from_node(node: &Value) -> Result<AppParameter> {

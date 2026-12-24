@@ -205,3 +205,98 @@ fn importing_the_same_url_again_updates_metadata_and_nodes_in_place() {
     assert_eq!(second.parameters[0].default_value, Some(json!("new.mp4")));
     assert_eq!(registry.list_apps().unwrap().len(), 1);
 }
+
+#[test]
+fn refreshing_updates_remote_nodes_and_disables_removed_nodes_without_losing_history() {
+    let origin = serve_many(vec![
+        json!({"code":0,"data":{
+            "webappName":"动作迁移",
+            "nodeInfoList":[
+                {"nodeId":"275","fieldName":"video","fieldType":"IMAGE","fieldValue":"old.mp4","description":"旧视频"},
+                {"nodeId":"299","fieldName":"image","fieldType":"IMAGE","fieldValue":"person.png","description":"人物"}
+            ]
+        }}),
+        json!({"code":0,"data":{
+            "webappName":"动作迁移",
+            "nodeInfoList":[
+                {"nodeId":"299","fieldName":"image","fieldType":"IMAGE","fieldValue":"new-person.png","description":"新人物说明"},
+                {"nodeId":"301","fieldName":"seed","fieldType":"INT","fieldValue":"42","description":"随机种子"}
+            ]
+        }}),
+    ]);
+    let client = Client::new_mock(KEY, &origin).unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let mut registry = Registry::open(workspace.path().join("rh.sqlite3")).unwrap();
+    let (mut app, _) = import_app(&mut registry, &client, KEY, URL, None, None).unwrap();
+    app.parameters[1].default_value = Some(json!("custom-person.png"));
+    registry.upsert_app(&app).unwrap();
+    let history = crate::registry::Execution::new(&app.id, json!({"video":"old.mp4"}));
+    registry.upsert_execution(&history).unwrap();
+
+    let (refreshed, summary) = refresh_app(&mut registry, &client, KEY, &app).unwrap();
+
+    assert_eq!(refreshed.id, app.id);
+    assert_eq!(summary.added, 1);
+    assert_eq!(summary.disabled, 1);
+    assert_eq!(summary.reactivated, 0);
+    let video = refreshed
+        .parameters
+        .iter()
+        .find(|parameter| parameter.field_name == "video")
+        .unwrap();
+    assert!(!video.active);
+    assert_eq!(video.default_value, Some(json!("old.mp4")));
+    let image = refreshed
+        .parameters
+        .iter()
+        .find(|parameter| parameter.field_name == "image")
+        .unwrap();
+    assert!(image.active);
+    assert_eq!(image.description, "新人物说明");
+    assert_eq!(image.default_value, Some(json!("custom-person.png")));
+    let seed = refreshed
+        .parameters
+        .iter()
+        .find(|parameter| parameter.field_name == "seed")
+        .unwrap();
+    assert!(seed.active);
+    assert_eq!(seed.default_value, Some(json!(42)));
+    assert_eq!(registry.list_executions(&app.id).unwrap(), vec![history]);
+}
+
+#[test]
+fn refreshing_reactivates_returning_nodes_with_their_local_name_and_default() {
+    let origin = serve_many(vec![
+        json!({"code":0,"data":{"nodeInfoList":[
+            {"nodeId":"275","fieldName":"video","fieldType":"IMAGE","fieldValue":"old.mp4","description":"旧视频"}
+        ]}}),
+        json!({"code":0,"data":{"nodeInfoList":[
+            {"nodeId":"299","fieldName":"image","fieldType":"IMAGE","fieldValue":"person.png","description":"人物"}
+        ]}}),
+        json!({"code":0,"data":{"nodeInfoList":[
+            {"nodeId":"275","fieldName":"video","fieldType":"IMAGE","fieldValue":"new.mp4","description":"新视频"}
+        ]}}),
+    ]);
+    let client = Client::new_mock(KEY, &origin).unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let mut registry = Registry::open(workspace.path().join("rh.sqlite3")).unwrap();
+    let (mut app, _) = import_app(&mut registry, &client, KEY, URL, None, None).unwrap();
+    app.parameters[0].name = "source".into();
+    app.parameters[0].default_value = Some(json!("custom.mp4"));
+    registry.upsert_app(&app).unwrap();
+
+    let (without_video, _) = refresh_app(&mut registry, &client, KEY, &app).unwrap();
+    let (restored, summary) = refresh_app(&mut registry, &client, KEY, &without_video).unwrap();
+
+    assert_eq!(summary.reactivated, 1);
+    assert_eq!(summary.disabled, 1);
+    let video = restored
+        .parameters
+        .iter()
+        .find(|parameter| parameter.field_name == "video")
+        .unwrap();
+    assert!(video.active);
+    assert_eq!(video.name, "source");
+    assert_eq!(video.default_value, Some(json!("custom.mp4")));
+    assert_eq!(video.description, "新视频");
+}

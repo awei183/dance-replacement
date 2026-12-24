@@ -1,4 +1,5 @@
 pub mod api;
+pub mod registry;
 
 use serde_json::Value;
 use std::io;

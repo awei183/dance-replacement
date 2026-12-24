@@ -43,6 +43,29 @@ fn globals_parse_before_or_after_a_subcommand() {
 }
 
 #[test]
+fn registry_path_accepts_the_global_database_override() {
+    let before = Cli::try_parse_from([
+        "rh",
+        "--database",
+        "custom.sqlite3",
+        "registry",
+        "path",
+        "--json",
+    ])
+    .unwrap();
+    assert_eq!(before.database, Some(PathBuf::from("custom.sqlite3")));
+    assert!(before.json);
+    assert!(matches!(
+        before.command,
+        Command::Registry(registry_command::RegistryCommand::Path)
+    ));
+
+    let after =
+        Cli::try_parse_from(["rh", "registry", "path", "--database", "custom.sqlite3"]).unwrap();
+    assert_eq!(after.database, Some(PathBuf::from("custom.sqlite3")));
+}
+
+#[test]
 fn display_writes_json_and_reports_broken_pipes_without_panicking() {
     let mut output = Vec::new();
     display(&json!({"status":"ready"}), true, &mut output).unwrap();

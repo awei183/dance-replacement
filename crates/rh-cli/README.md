@@ -13,6 +13,7 @@
 - 任务处理：自动轮询任务结果，重试短暂网络错误，并将余额不足、任务失败、超时等转换为可读错误。
 - 脚本支持：主要命令接受全局 `--json`，生成结果使用统一的 JSON 结构。
 - 安全处理：配置文件仅当前用户可读写；错误详情会脱敏 API Key。
+- 本地注册库：使用带显式迁移的 SQLite 保存应用、节点参数和执行记录，不保存 API Key。
 
 ## 安装
 
@@ -74,12 +75,25 @@ rh auth set-output-dir ./output
 rh --output-dir ./out image --prompt "a cat" --model 1
 ```
 
+### 注册库路径
+
+本地注册库默认位于当前目录的 `.rh/rh.sqlite3`。可用 `--database`、`RH_DATABASE_PATH` 或默认路径中的第一个值覆盖，优先级从高到低为命令行、环境变量、默认路径。
+
+```bash
+rh registry path
+rh --json registry path
+rh --database ./project.sqlite3 registry path
+```
+
+任何命令首次运行时都会初始化尚不存在的目录和数据库，启用 WAL 与外键，并执行未应用的显式迁移；`registry path` 还会报告当前实际路径。API Key 继续由现有配置系统管理，不会写入注册库。
+
 ### 全局选项
 
 | 选项 | 作用 |
 | --- | --- |
 | `--api-key <KEY>` | 为单次调用指定 API Key |
 | `--output-dir <PATH>` | 覆盖默认输出目录 |
+| `--database <PATH>` | 覆盖默认注册库路径 |
 | `--json` | 输出机器可读 JSON |
 | `-v`, `--verbose` | 将 HTTP 状态和任务轮询信息写入 stderr |
 | `--version` | 显示版本 |
@@ -94,6 +108,7 @@ rh --output-dir ./out image --prompt "a cat" --model 1
 | `rh image` | 使用快捷图片模型进行文生图或图生图 |
 | `rh video` | 使用快捷视频模型进行文生视频或图生视频 |
 | `rh app list/info/run` | 浏览和运行社区 AI 应用 |
+| `rh registry path` | 初始化并显示当前注册库路径 |
 
 所有选项可通过对应帮助查看，例如 `rh model run --help` 或 `rh app run --help`。
 

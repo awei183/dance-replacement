@@ -1,8 +1,9 @@
 //! RunningHub 命令行工具，按 HM-RunningHub/RH_CLI 0ed2b31 的命令约定以 Rust 实现。
-use rh_cli::{Error, Result, api};
+use rh_cli::{Error, Result, api, registry::Registry};
 mod app;
 mod config;
 mod model;
+mod registry_command;
 
 #[cfg(test)]
 #[path = "main_tests.rs"]
@@ -29,6 +30,8 @@ struct Cli {
     #[arg(long, global = true)]
     output_dir: Option<PathBuf>,
     #[arg(long, global = true)]
+    database: Option<PathBuf>,
+    #[arg(long, global = true)]
     json: bool,
     #[arg(short, long, global = true)]
     verbose: bool,
@@ -53,6 +56,9 @@ enum Command {
     /// 查询或运行 AI 应用
     #[command(subcommand)]
     App(app::App),
+    /// 管理本地应用注册库
+    #[command(subcommand)]
+    Registry(registry_command::RegistryCommand),
 }
 
 impl Context {
@@ -70,11 +76,13 @@ impl Context {
         client.finish(response, output, &self.output_dir, kind, app)
     }
     fn execute(&self, command: Command) -> Result<Value> {
+        let registry = Registry::open(self.database_path()?)?;
         match command {
             Command::Check => self.check(),
             Command::Auth(auth) => self.auth(auth),
             Command::Model(cmd) => cmd.run(self),
             Command::App(cmd) => cmd.run(self),
+            Command::Registry(cmd) => cmd.run(&registry),
             Command::Image(cmd) => cmd.run(self),
             Command::Video(cmd) => cmd.run(self),
         }
@@ -117,7 +125,13 @@ fn display(value: &Value, json: bool, mut output: impl Write) -> io::Result<()> 
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    let ctx = Context::load(cli.api_key, cli.output_dir, cli.json, cli.verbose);
+    let ctx = Context::load(
+        cli.api_key,
+        cli.output_dir,
+        cli.database,
+        cli.json,
+        cli.verbose,
+    );
     match ctx.execute(cli.command) {
         Ok(value) => match display(&value, ctx.json, io::stdout().lock()) {
             Ok(()) => ExitCode::SUCCESS,

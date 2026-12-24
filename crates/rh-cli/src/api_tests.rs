@@ -64,6 +64,32 @@ fn next(rx: &Receiver<String>) -> String {
 }
 
 #[test]
+fn async_submit_returns_task_id_without_polling_and_status_queries_once() {
+    let (client, rx) = mock(vec![
+        ok(json!({"code":0,"data":{"taskId":"async-42"}})),
+        ok(json!({"taskId":"async-42","status":"RUNNING"})),
+    ]);
+    let id = client
+        .submit_async("/openapi/v2/model", &json!({"prompt":"test"}))
+        .unwrap();
+    assert_eq!(id, "async-42");
+    let submit = next(&rx);
+    assert!(submit.starts_with("POST /openapi/v2/model "));
+    assert!(submit.ends_with(r#"{"prompt":"test"}"#));
+    assert_eq!(client.task_status(&id).unwrap()["status"], "RUNNING");
+    let status = next(&rx);
+    assert!(status.starts_with("POST /openapi/v2/query "));
+    assert!(status.ends_with(r#"{"taskId":"async-42"}"#));
+}
+
+#[test]
+fn async_submit_rejects_response_without_task_id() {
+    let (client, _rx) = mock(vec![ok(json!({"code": 0, "data": {}}))]);
+    let error = client.submit_async("/openapi/v2/model", &json!({})).unwrap_err();
+    assert_eq!(error.code, "SUBMIT_FAILED");
+}
+
+#[test]
 fn workflow_uploads_submits_once_and_polls_existing_task() {
     let (client, rx) = mock(vec![
         ok(json!({"code":0,"data":{"fileName":"api/source.mp4"}})),

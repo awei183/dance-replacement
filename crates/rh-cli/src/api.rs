@@ -18,6 +18,7 @@ mod tests;
 const INLINE_LIMIT: u64 = 5 * 1024 * 1024;
 const QUERY: &str = "/openapi/v2/query";
 
+/// Blocking RunningHub API client with safe result downloads and secret redaction.
 pub struct Client {
     http: Http,
     downloads: Http,
@@ -25,10 +26,57 @@ pub struct Client {
     key: String,
     verbose: bool,
     sleep: fn(Duration),
+    test_sleep: Option<Duration>,
+}
+
+/// Selects the RunningHub submission protocol and result-layout policy for a task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskTarget<'a> {
+    /// A standard model endpoint whose output kind selects the default extension.
+    Model {
+        /// Logical output kind such as `image`, `video`, `audio`, or `3d`.
+        kind: &'a str,
+    },
+    /// A RunningHub AI application; default output is grouped by app and task ID.
+    App {
+        /// Local application name, or the remote ID when the app was not registered.
+        app_name: &'a str,
+    },
+}
+
+enum UploadEndpoint {
+    Media,
+    App,
 }
 
 impl Client {
+    /// Create a client for the production RunningHub origin.
+    ///
+    /// # Errors
+    ///
+    /// Returns `API_ERROR` when the HTTP client cannot be initialized.
     pub fn new(key: &str, verbose: bool) -> Result<Self> {
+        Self::new_with_origin(key, verbose, "https://www.runninghub.cn")
+    }
+
+    /// Create a client that sends API requests to an explicit RunningHub-compatible origin.
+    ///
+    /// This is used by local HTTP mocks and compatible gateways; credentials are
+    /// still redacted from errors and never included in result downloads.
+    ///
+    /// # Errors
+    ///
+    /// Returns `API_ERROR` for an invalid origin or HTTP client initialization failure.
+    pub fn new_with_origin(key: &str, verbose: bool, origin: &str) -> Result<Self> {
+        let origin = origin.trim_end_matches('/');
+        let parsed = Url::parse(origin)
+            .map_err(|_| Error::new("API_ERROR", "RunningHub API origin 无效。"))?;
+        if !matches!(parsed.scheme(), "http" | "https")
+            || !parsed.username().is_empty()
+            || parsed.password().is_some()
+        {
+            return Err(Error::new("API_ERROR", "RunningHub API origin 无效。"));
+        }
         let builder = || {
             let builder = Http::builder().timeout(Duration::from_secs(60));
             #[cfg(test)]
@@ -42,21 +90,27 @@ impl Client {
             .build()
             .map_err(init_error)?;
         let downloads = builder().referer(false).build().map_err(init_error)?;
+        #[cfg(debug_assertions)]
+        let test_sleep = std::env::var("RH_CLI_TEST_POLL_DELAY_MS")
+            .ok()
+            .and_then(|value| value.parse::<u64>().ok())
+            .map(Duration::from_millis);
+        #[cfg(not(debug_assertions))]
+        let test_sleep = None;
         Ok(Self {
             http,
             downloads,
-            origin: "https://www.runninghub.cn".into(),
+            origin: origin.into(),
             key: key.into(),
             verbose,
             sleep: std::thread::sleep,
+            test_sleep,
         })
     }
 
     #[cfg(test)]
     pub(crate) fn new_mock(key: &str, origin: &str) -> Result<Self> {
-        let mut client = Self::new(key, false)?;
-        client.origin = origin.into();
-        Ok(client)
+        Self::new_with_origin(key, false, origin)
     }
 
     fn url(&self, path: &str) -> Result<String> {
@@ -145,14 +199,24 @@ impl Client {
         body.map_err(|_| Error::new("API_ERROR", "RunningHub 返回了无效 JSON。"))
     }
 
+    /// Upload a workflow input and return its RunningHub file name.
+    ///
+    /// # Errors
+    ///
+    /// Returns file, upload, or response parsing errors.
     pub fn workflow_input(&self, path: &Path) -> Result<String> {
-        let data = self.upload_file(path, false)?;
+        let data = self.upload_file(path, UploadEndpoint::Media)?;
         string_field(&data, &["fileName"])
             .filter(|s| !s.trim().is_empty())
             .map(str::to_owned)
             .ok_or_else(|| Error::new("UPLOAD_FAILED", "上传响应缺少文件名"))
     }
 
+    /// Submit a RunningHub workflow and return its remote task ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns request, remote rejection, or missing-task-ID errors.
     pub fn submit_workflow(&self, id: &str, nodes: Value) -> Result<String> {
         let body = self.post(
             "/task/openapi/create",
@@ -173,6 +237,11 @@ impl Client {
             .ok_or_else(|| Error::new("SUBMIT_FAILED", "工作流响应缺少任务 ID"))
     }
 
+    /// Poll a RunningHub workflow until it succeeds or fails.
+    ///
+    /// # Errors
+    ///
+    /// Returns request, remote task, timeout, or response parsing errors.
     pub fn workflow_outputs(&self, id: &str) -> Result<Value> {
         let start = std::time::Instant::now();
         loop {
@@ -194,10 +263,15 @@ impl Client {
             if start.elapsed() >= Duration::from_secs(3600) {
                 return Err(Error::new("TIMEOUT", "等待超时，请用 fetch 继续查询"));
             }
-            (self.sleep)(Duration::from_secs(5));
+            self.wait(Duration::from_secs(5));
         }
     }
 
+    /// Download a workflow result from an HTTPS URL without API credentials.
+    ///
+    /// # Errors
+    ///
+    /// Returns `DOWNLOAD_FAILED` for non-HTTPS or unsuccessful responses.
     pub fn download_workflow_output(&self, raw: &str) -> Result<impl Read> {
         let url = Url::parse(raw)
             .ok()
@@ -213,35 +287,47 @@ impl Client {
     }
 
     /// Submit an asynchronous task and return its remote task ID without waiting.
+    ///
+    /// # Errors
+    ///
+    /// Returns the remote request error or `SUBMIT_FAILED` when no task ID is present.
     pub fn submit_async(&self, path: &str, body: &Value) -> Result<String> {
         let response = self.post(path, body)?;
-        task_id(&response).ok_or_else(|| {
+        task_id_from_response(&response).ok_or_else(|| {
             self.with_detail("SUBMIT_FAILED", "提交成功但响应中没有 taskId。", response)
         })
     }
 
     /// Query the current remote status of an asynchronous task.
+    ///
+    /// # Errors
+    ///
+    /// Returns the remote request or response parsing error.
     pub fn task_status(&self, id: &str) -> Result<Value> {
         self.post(QUERY, &json!({"taskId": id}))
     }
 
     /// Wait for an asynchronous task and download/collect its result.
+    ///
+    /// # Errors
+    ///
+    /// Returns polling, task failure, download, or output-path errors.
     pub fn fetch_task(
         &self,
         id: &str,
         output: Option<&str>,
         output_dir: &Path,
-        kind: &str,
-        app: bool,
+        target: TaskTarget<'_>,
     ) -> Result<Value> {
-        let response = if app {
-            json!({"code": 0, "data": {"taskId": id}})
-        } else {
-            json!({"taskId": id})
-        };
-        self.finish(response, output, output_dir, kind, app)
+        let result = self.poll(id)?;
+        self.collect_result(result, id, output, output_dir, target)
     }
 
+    /// Send a JSON POST request to a RunningHub API path.
+    ///
+    /// # Errors
+    ///
+    /// Returns network, authentication, balance, or response parsing errors.
     pub fn post(&self, path: &str, body: &Value) -> Result<Value> {
         let mut request = self
             .http
@@ -254,10 +340,20 @@ impl Client {
         self.send(request, false)
     }
 
+    /// Send a GET request to a RunningHub API path.
+    ///
+    /// # Errors
+    ///
+    /// Returns network, authentication, balance, or response parsing errors.
     pub fn get(&self, path: &str, params: &[(&str, &str)]) -> Result<Value> {
         self.send(self.http.get(self.url(path)?).query(params), false)
     }
 
+    /// Fetch the public application definition used to discover editable nodes.
+    ///
+    /// # Errors
+    ///
+    /// Returns the remote request or response parsing error.
     pub fn app_definition(&self, id: &str, key: &str) -> Result<Value> {
         self.get(
             "/api/webapp/apiCallDemo",
@@ -265,10 +361,20 @@ impl Client {
         )
     }
 
+    /// Encode or upload a model media input for submission.
+    ///
+    /// # Errors
+    ///
+    /// Returns file, upload, or media encoding errors.
     pub fn media(&self, input: &str) -> Result<String> {
         self.media_with_upload(input, false)
     }
 
+    /// Encode or upload a model media input, optionally forcing upload.
+    ///
+    /// # Errors
+    ///
+    /// Returns file, upload, or media encoding errors.
     pub fn media_with_upload(&self, input: &str, force: bool) -> Result<String> {
         if input.starts_with("http://") || input.starts_with("https://") {
             return Ok(input.into());
@@ -276,7 +382,7 @@ impl Client {
         let path = expand_home(Path::new(input));
         let size = fs::metadata(&path).map_err(|_| file_error(&path))?.len();
         if force || size > INLINE_LIMIT {
-            let data = self.upload_file(&path, false)?;
+            let data = self.upload_file(&path, UploadEndpoint::Media)?;
             return string_field(&data, &["download_url"])
                 .map(str::to_owned)
                 .ok_or_else(|| Error::new("UPLOAD_FAILED", "上传成功但响应中没有 download_url。"));
@@ -314,36 +420,44 @@ impl Client {
         Ok(format!("data:{mime};base64,{}", STANDARD.encode(bytes)))
     }
 
+    /// Upload a local file through RunningHub's AI-application upload endpoint.
+    ///
+    /// # Errors
+    ///
+    /// Returns file, upload, or response parsing errors.
     pub fn upload(&self, path: &Path) -> Result<Value> {
-        self.upload_file(&expand_home(path), true)
+        self.upload_file(&expand_home(path), UploadEndpoint::App)
     }
 
-    fn upload_file(&self, path: &Path, app: bool) -> Result<Value> {
+    fn upload_file(&self, path: &Path, endpoint: UploadEndpoint) -> Result<Value> {
         let form = Form::new()
             .file("file", path)
             .map_err(|_| file_error(path))?;
-        let request = if app {
-            let form = form
-                .text("apiKey", self.key.clone())
-                .text("fileType", "input");
-            self.http
-                .post(self.url("/task/openapi/upload")?)
-                .multipart(form)
-        } else {
-            self.http
+        let is_app = matches!(endpoint, UploadEndpoint::App);
+        let request = match endpoint {
+            UploadEndpoint::App => {
+                let form = form
+                    .text("apiKey", self.key.clone())
+                    .text("fileType", "input");
+                self.http
+                    .post(self.url("/task/openapi/upload")?)
+                    .multipart(form)
+            }
+            UploadEndpoint::Media => self
+                .http
                 .post(self.url("/openapi/v2/media/upload/binary")?)
                 .bearer_auth(&self.key)
-                .multipart(form)
+                .multipart(form),
         };
         let mut response = self.send(request.timeout(Duration::from_secs(120)), true)?;
-        if response["code"] != 0 || (app && response["msg"] != "success") {
+        if response["code"] != 0 || (is_app && response["msg"] != "success") {
             let msg = string_field(&response, &["msg", "message"]).unwrap_or("无错误信息");
             return Err(Error::new(
                 "UPLOAD_FAILED",
                 format!("上传失败：{}", self.redact(msg)),
             ));
         }
-        if app && string_field(&response["data"], &["fileName"]).is_none() {
+        if is_app && string_field(&response["data"], &["fileName"]).is_none() {
             return Err(Error::new(
                 "UPLOAD_FAILED",
                 "上传成功但响应中没有 fileName。",
@@ -356,10 +470,10 @@ impl Client {
         let body = json!({"taskId":id});
         let mut failures = 0;
         for elapsed in (5..=1200).step_by(5) {
-            (self.sleep)(Duration::from_secs(5));
+            self.wait(Duration::from_secs(5));
             let response = (0..3).find_map(|attempt| {
                 if attempt > 0 {
-                    (self.sleep)(Duration::from_secs(2));
+                    self.wait(Duration::from_secs(2));
                 }
                 self.post(QUERY, &body).ok()
             });
@@ -401,23 +515,36 @@ impl Client {
         Err(Error::new("TASK_TIMEOUT", "任务超过 1200s 仍未完成。"))
     }
 
+    fn wait(&self, duration: Duration) {
+        if let Some(test_sleep) = self.test_sleep {
+            std::thread::sleep(test_sleep);
+        } else {
+            (self.sleep)(duration);
+        }
+    }
+
+    /// Poll a submitted task and download its outputs for the selected target.
+    ///
+    /// # Errors
+    ///
+    /// Returns submission, polling, task failure, download, or output-path errors.
     pub fn finish(
         &self,
         response: Value,
         output: Option<&str>,
         output_dir: &Path,
-        kind: &str,
-        app: bool,
+        target: TaskTarget<'_>,
     ) -> Result<Value> {
         let data = &response["data"];
-        if app && response["code"] != 0 {
+        let is_app = matches!(target, TaskTarget::App { .. });
+        if is_app && response["code"] != 0 {
             let msg = response["msg"]
                 .as_str()
                 .unwrap_or("提交 AI 应用失败。")
                 .to_owned();
             return Err(self.with_detail("SUBMIT_FAILED", &msg, response));
         }
-        let id = if app {
+        let id = if is_app {
             scalar(&data["taskId"])
         } else {
             [
@@ -436,7 +563,7 @@ impl Client {
                 response,
             ));
         };
-        if app
+        if is_app
             && data["promptTips"]
                 .as_str()
                 .is_some_and(|s| s.contains("node_errors"))
@@ -447,7 +574,7 @@ impl Client {
                 data["promptTips"].clone(),
             ));
         }
-        let result = if !app
+        let result = if !is_app
             && response["status"] == "SUCCESS"
             && response["results"]
                 .as_array()
@@ -457,6 +584,18 @@ impl Client {
         } else {
             self.poll(&id)?
         };
+        self.collect_result(result, &id, output, output_dir, target)
+    }
+
+    fn collect_result(
+        &self,
+        result: Value,
+        id: &str,
+        output: Option<&str>,
+        output_dir: &Path,
+        target: TaskTarget<'_>,
+    ) -> Result<Value> {
+        let is_app = matches!(target, TaskTarget::App { .. });
         let Some(items) = result["results"].as_array().filter(|a| !a.is_empty()) else {
             return Err(self.with_detail("TASK_FAILED", "任务完成但没有返回结果。", result));
         };
@@ -472,20 +611,31 @@ impl Client {
                 texts.push(text);
             }
         }
-        if !app && urls.is_empty() && texts.is_empty() {
+        if !is_app && urls.is_empty() && texts.is_empty() {
             return Err(self.with_detail(
                 "TASK_FAILED",
                 "结果中没有可下载文件或文本。",
                 result["results"].clone(),
             ));
         }
-        let numbered = if app { urls.len() > 1 } else { items.len() > 1 };
+        let numbered = if is_app {
+            urls.len() > 1
+        } else {
+            items.len() > 1
+        };
         let mut files = Vec::new();
         for (i, (url, ext)) in urls.into_iter().enumerate() {
             let ext = ext
                 .map(str::to_owned)
-                .unwrap_or_else(|| guess_ext(url, kind, app));
-            let path = output_path(output, output_dir, app, &ext, numbered.then_some(i + 1))?;
+                .unwrap_or_else(|| guess_ext(url, target));
+            let path = output_path(
+                output,
+                output_dir,
+                target,
+                id,
+                &ext,
+                numbered.then_some(i + 1),
+            )?;
             self.download(url, &path)?;
             files.push(path.canonicalize()?.to_string_lossy().into_owned());
         }
@@ -499,9 +649,13 @@ impl Client {
                     .unwrap_or_else(|| value.to_string())
             })
         });
-        Ok(
-            json!({"files":files, "texts":texts, "cost":cost, "duration":usage["taskCostTime"], "task_id":id}),
-        )
+        Ok(json!({
+            "files": files,
+            "texts": texts,
+            "cost": cost,
+            "duration": usage["taskCostTime"],
+            "task_id": id,
+        }))
     }
 
     fn download(&self, url: &str, path: &Path) -> Result<()> {
@@ -550,7 +704,11 @@ fn string_field<'a>(value: &'a Value, names: &[&str]) -> Option<&'a str> {
         .find_map(|name| value[*name].as_str().filter(|s| !s.is_empty()))
 }
 
-fn task_id(value: &Value) -> Option<String> {
+/// Extract a task ID from the response shapes used by RunningHub endpoints.
+///
+/// Both top-level and `data`-nested `taskId`/`task_id` values are recognized,
+/// including non-zero numeric IDs.
+pub fn task_id_from_response(value: &Value) -> Option<String> {
     [
         &value["taskId"],
         &value["task_id"],
@@ -589,8 +747,8 @@ fn expand_home(path: &Path) -> PathBuf {
     path.to_owned()
 }
 
-fn guess_ext(url: &str, kind: &str, app: bool) -> String {
-    if app {
+fn guess_ext(url: &str, target: TaskTarget<'_>) -> String {
+    if matches!(target, TaskTarget::App { .. }) {
         return url
             .split(['?', '#'])
             .next()
@@ -598,6 +756,10 @@ fn guess_ext(url: &str, kind: &str, app: bool) -> String {
             .and_then(|s| s.rsplit_once('.'))
             .map_or_else(|| "png".into(), |(_, ext)| ext.to_ascii_lowercase());
     }
+    let kind = match target {
+        TaskTarget::Model { kind } => kind,
+        TaskTarget::App { .. } => unreachable!("app targets return before reading model kind"),
+    };
     match kind {
         "image" => "png",
         "video" => "mp4",
@@ -612,7 +774,8 @@ fn guess_ext(url: &str, kind: &str, app: bool) -> String {
 fn output_path(
     output: Option<&str>,
     dir: &Path,
-    app: bool,
+    target: TaskTarget<'_>,
+    task_id: &str,
     ext: &str,
     index: Option<usize>,
 ) -> Result<PathBuf> {
@@ -623,7 +786,11 @@ fn output_path(
     {
         return Err(Error::new("DOWNLOAD_FAILED", "无效的输出文件扩展名。"));
     }
-    let default = if app { "app_result" } else { "result" };
+    let default = if matches!(target, TaskTarget::App { .. }) {
+        "app_result"
+    } else {
+        "result"
+    };
     let mut path = match output.filter(|s| !s.is_empty()) {
         Some(s) => {
             let path = expand_home(Path::new(s));
@@ -633,7 +800,13 @@ fn output_path(
                 path
             }
         }
-        None => dir.join(default),
+        None => match target {
+            TaskTarget::Model { .. } => dir.join(default),
+            TaskTarget::App { app_name } => dir
+                .join(path_segment(app_name, "app"))
+                .join(path_segment(task_id, "task"))
+                .join(default),
+        },
     };
     let suffix = path
         .extension()
@@ -650,6 +823,25 @@ fn output_path(
     };
     path.set_file_name(name);
     Ok(path)
+}
+
+fn path_segment(value: &str, fallback: &str) -> String {
+    let segment = value
+        .chars()
+        .map(|character| {
+            if character.is_alphanumeric() || matches!(character, '-' | '_') {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>();
+    let segment = segment.trim_matches('_');
+    if segment.is_empty() {
+        fallback.to_owned()
+    } else {
+        segment.to_owned()
+    }
 }
 
 fn patch_mov(file: &mut File) -> std::io::Result<()> {

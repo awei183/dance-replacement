@@ -12,7 +12,7 @@
 - 媒体处理：小于 5 MiB 的普通本地图片可编码为 data URI；较大文件、视频/音频输入、多图片和 AI 应用文件会上传。远程 URL 会直接传递给模型。
 - 任务处理：自动轮询任务结果，重试短暂网络错误，并将余额不足、任务失败、超时等转换为可读错误。
 - 脚本支持：主要命令接受全局 `--json`，生成结果使用统一的 JSON 结构。
-- 安全处理：配置文件仅当前用户可读写；错误详情会脱敏 API Key。
+- 安全处理：配置文件仅当前用户可读写；错误详情会脱敏 API Key，写入注册库的字符串也会检查当前密钥。
 - 本地注册库：使用带显式迁移的 SQLite 保存应用、节点参数和执行记录，不保存 API Key。
 
 ## 安装
@@ -102,7 +102,7 @@ rh registry show 动作替换
 rh registry show 动作替换 --json
 ```
 
-`registry show` 可按本地 UUID、应用名称或远程应用 ID 查询，并显示每个节点的 `node_id`、`field_name`、类型、说明和当前值。原有的 `rh app list/info/run` 继续接受远程应用 ID 和 URL；已注册应用还会应用本地默认参数并保存执行历史。
+`registry show` 可按本地 UUID、应用名称或远程应用 ID 查询，并显示每个节点的 `node_id`、`field_name`、类型、说明和当前值。`rh app run` 可直接使用稳定的本地名称；原有的远程应用 ID、详情 URL 和 API URL 继续兼容。已注册应用还会应用本地默认参数并保存执行历史。
 
 ### 刷新、软删除和并发限制
 
@@ -127,6 +127,27 @@ rh registry set-concurrency 动作替换 --max-concurrency 2
 rh app run 2079168949203304450 --max-concurrency 3
 ```
 
+### 参数校验与单次覆盖
+
+导入后的参数可通过 `set-default` 保存默认值，也可通过 `set-param` 声明必填和 `select` 允许值。缺少必填参数、类型错误或非法选择值会在上传和提交 RunningHub 之前失败。
+
+```bash
+rh registry set-default 动作替换 --param prompt="dance on a rooftop"
+rh registry set-param 动作替换 mode --required true --choice fast --choice quality
+```
+
+已注册应用的 `app run` 支持视频/图片快捷参数、重复的通用参数和本次 JSON 参数对象。优先级从高到低为：直接节点/文件选项、快捷参数与 `--param`、`--json-params`、应用默认值、远端当前值。
+
+```bash
+rh app run 动作替换 \
+  --json-params '{"prompt":"from json"}' \
+  --param prompt="from cli" \
+  --video ./dance.mp4 \
+  --image ./person.png
+```
+
+文件快捷参数会在提交前上传；只来自远端定义的默认文件名可原样透传。可用 `registry show` 查看友好参数名及节点映射。
+
 ### 全局选项
 
 | 选项 | 作用 |
@@ -148,7 +169,8 @@ rh app run 2079168949203304450 --max-concurrency 3
 | `rh image` | 使用快捷图片模型进行文生图或图生图 |
 | `rh video` | 使用快捷视频模型进行文生视频或图生视频 |
 | `rh app list/info/run` | 浏览和运行社区 AI 应用 |
-| `rh registry path/import/list/show/refresh` | 查看注册库路径、导入、检查和刷新本地应用 |
+| `rh registry path/import/list/show/params/history/refresh` | 查看注册库、应用详情、参数、历史和刷新结果 |
+| `rh registry set-default/set-param` | 设置参数默认值、必填状态和选择值 |
 | `rh registry delete/restore/set-concurrency` | 软删除、恢复应用并设置并发上限 |
 
 所有选项可通过对应帮助查看，例如 `rh model run --help` 或 `rh app run --help`。
@@ -242,6 +264,8 @@ rh app run 1877265245566922800 \
 
 `--node "nodeId:fieldName=value"` 用于设置节点字段；`--file "nodeId:fieldName=/path/to/file"` 会先上传本地文件，再将 RunningHub 返回的文件名写入节点。两个选项都可重复。应用运行会获取节点信息、应用修改、上传文件、提交任务、轮询并下载结果。实例类型默认为 `default`，也可设为 `plus`。
 
+已注册应用不指定 `--output` 时，结果默认保存到 `.rh/outputs/<应用名>/<任务 ID>/`。`--output` 指定文件或目录时覆盖该默认布局；异步任务提交后可用 `rh task status <任务 ID>` 查询、用 `rh task fetch <任务 ID>` 下载，`task fetch` 会从注册库恢复应用名称并沿用同一输出布局。
+
 ## JSON 和输出
 
 `--json` 是全局选项，可放在命令前或子命令后：
@@ -296,7 +320,7 @@ printf '生成完成：%s\n' "$path"
 
 ## 错误处理
 
-错误以非零退出码返回，并输出包含 `error`、`message` 和 `detail` 的 JSON。常见错误包括：
+错误以非零退出码返回，并将包含 `error`、`message` 和 `detail` 的 JSON 写入 stderr；成功结果写入 stdout。常见错误包括：
 
 | 错误码 | 含义 | 建议 |
 | --- | --- | --- |

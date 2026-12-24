@@ -150,7 +150,12 @@ fn model_submit_retries_polls_and_downloads_without_auth() {
         .unwrap();
     assert_eq!(submit, json!({"data":{"task_id":42}}));
     let result = client
-        .finish(submit, None, dir.path(), "video", false)
+        .finish(
+            submit,
+            None,
+            dir.path(),
+            TaskTarget::Model { kind: "video" },
+        )
         .unwrap();
     let file = dir.path().join("result_1.mp4");
     assert_eq!(
@@ -211,8 +216,7 @@ fn app_upload_and_poll_preserve_data_and_number_only_files() {
             json!({"code":0,"data":{"taskId":"app"}}),
             Some(dir.path().to_str().unwrap()),
             dir.path(),
-            "",
-            true,
+            TaskTarget::App { app_name: "app" },
         )
         .unwrap();
     assert_eq!(result["texts"], json!(["caption"]));
@@ -263,7 +267,12 @@ fn failures_are_classified_and_secrets_redacted() {
     );
     assert_eq!(client.poll("1").unwrap_err().code, "INSUFFICIENT_BALANCE");
     let submit = client
-        .finish(json!({"apiKey":KEY}), None, Path::new("."), "", false)
+        .finish(
+            json!({"apiKey":KEY}),
+            None,
+            Path::new("."),
+            TaskTarget::Model { kind: "" },
+        )
         .unwrap_err();
     assert_eq!(submit.code, "SUBMIT_FAILED");
     assert!(!submit.detail.to_string().contains(KEY));
@@ -272,8 +281,7 @@ fn failures_are_classified_and_secrets_redacted() {
             json!({"code":0,"data":{"taskId":"1","promptTips":"node_errors"}}),
             None,
             Path::new("."),
-            "",
-            true,
+            TaskTarget::App { app_name: "app" },
         )
         .unwrap_err();
     assert_eq!(nodes.code, "NODE_ERRORS");
@@ -314,9 +322,39 @@ fn immediate_result_download_failure_preserves_existing_file() {
     let response = json!({"taskId":"1","status":"SUCCESS","results":[{"url":format!("{}/missing", client.origin)}]});
     let output = dir.path().join("custom.jpg");
     let error = client
-        .finish(response, output.to_str(), dir.path(), "image", false)
+        .finish(
+            response,
+            output.to_str(),
+            dir.path(),
+            TaskTarget::Model { kind: "image" },
+        )
         .unwrap_err();
     assert_eq!(error.code, "DOWNLOAD_FAILED");
     assert!(next(&rx).starts_with("GET /missing "));
     assert_eq!(fs::read(file).unwrap(), b"old");
+}
+
+#[test]
+fn registered_app_results_use_app_and_task_directories_by_default() {
+    let dir = tempdir().unwrap();
+    let (client, rx) = mock(vec![
+        ok(json!({"status":"SUCCESS","results":[{"url":"$ORIGIN/media.JPG?x=1"}],"usage":{}})),
+        (200, b"image".to_vec()),
+    ]);
+
+    let result = client
+        .finish(
+            json!({"code":0,"data":{"taskId":"task-42"}}),
+            None,
+            dir.path(),
+            TaskTarget::App {
+                app_name: "动作替换",
+            },
+        )
+        .unwrap();
+
+    let expected = dir.path().join("动作替换/task-42/app_result.jpg");
+    assert_eq!(result["files"], json!([expected.canonicalize().unwrap()]));
+    assert!(expected.is_file());
+    assert!(next(&rx).ends_with(r#"{"taskId":"task-42"}"#));
 }

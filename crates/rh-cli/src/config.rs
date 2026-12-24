@@ -22,6 +22,7 @@ pub(crate) struct Context {
     pub json: bool,
     pub verbose: bool,
     pub output_dir: PathBuf,
+    output_dir_explicit: bool,
     database: Option<PathBuf>,
     path: PathBuf,
     key: Option<String>,
@@ -113,17 +114,18 @@ impl Context {
             get("api_key").map(str::to_owned),
             legacy(),
         );
-        let output_dir = resolve_output_dir(
-            dir,
-            env::var_os("RH_OUTPUT_DIR")
-                .filter(|s| !s.is_empty())
-                .map(PathBuf::from),
-            get("output_dir").map(PathBuf::from),
-        );
+        let environment_output = env::var_os("RH_OUTPUT_DIR")
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        let configured_output = get("output_dir").map(PathBuf::from);
+        let output_dir_explicit =
+            dir.is_some() || environment_output.is_some() || configured_output.is_some();
+        let output_dir = resolve_output_dir(dir, environment_output, configured_output);
         Self {
             json,
             verbose,
             output_dir: expand(&output_dir),
+            output_dir_explicit,
             database,
             path,
             key,
@@ -138,8 +140,20 @@ impl Context {
             )
         })
     }
+    pub fn optional_key(&self) -> Option<&str> {
+        self.key.as_deref()
+    }
     pub fn database_path(&self) -> Result<PathBuf> {
         rh_cli::registry::configured_database_path(self.database.as_deref())
+    }
+    pub fn app_output_root(&self) -> PathBuf {
+        if self.output_dir_explicit {
+            self.output_dir.clone()
+        } else {
+            env::current_dir()
+                .unwrap_or_else(|_| PathBuf::from("."))
+                .join(".rh/outputs")
+        }
     }
     fn prefix(&self) -> Option<String> {
         self.key.as_ref().map(|s| {

@@ -1,6 +1,11 @@
 //! RunningHub 命令行工具，按 HM-RunningHub/RH_CLI 0ed2b31 的命令约定以 Rust 实现。
-use rh_cli::{Error, Result, api, registry::Registry};
+use rh_cli::{
+    Error, Result,
+    api::{self, TaskTarget},
+    registry::Registry,
+};
 mod app;
+mod assignment;
 mod config;
 mod model;
 mod registry_command;
@@ -93,8 +98,19 @@ impl Context {
                 output,
                 kind,
             } => {
-                match client.fetch_task(&task_id, output.as_deref(), &self.output_dir, &kind, false)
-                {
+                let registered_app_for_task = registry
+                    .execution_by_task_id(&task_id)?
+                    .map(|execution| registry.app(&execution.app_id))
+                    .transpose()?
+                    .flatten();
+                let target = match registered_app_for_task.as_ref() {
+                    Some(app) => TaskTarget::App {
+                        app_name: &app.name,
+                    },
+                    None => TaskTarget::Model { kind: &kind },
+                };
+                let output_root = self.output_root(target);
+                match client.fetch_task(&task_id, output.as_deref(), &output_root, target) {
                     Ok(result) => {
                         sync_execution_result(registry, &task_id, &result)?;
                         Ok(result)
@@ -111,6 +127,13 @@ impl Context {
     }
 
     fn client(&self) -> Result<api::Client> {
+        #[cfg(debug_assertions)]
+        if let Some(origin) = std::env::var("RH_CLI_TEST_API_ORIGIN")
+            .ok()
+            .filter(|origin| !origin.trim().is_empty())
+        {
+            return api::Client::new_with_origin(self.key()?, self.verbose, &origin);
+        }
         api::Client::new(self.key()?, self.verbose)
     }
     fn finish(
@@ -118,13 +141,22 @@ impl Context {
         client: &api::Client,
         response: Value,
         output: Option<&str>,
-        kind: &str,
-        app: bool,
+        target: TaskTarget<'_>,
     ) -> Result<Value> {
-        client.finish(response, output, &self.output_dir, kind, app)
+        let output_root = self.output_root(target);
+        client.finish(response, output, &output_root, target)
+    }
+    fn output_root(&self, target: TaskTarget<'_>) -> PathBuf {
+        match target {
+            TaskTarget::Model { .. } => self.output_dir.clone(),
+            TaskTarget::App { .. } => self.app_output_root(),
+        }
     }
     fn execute(&self, command: Command) -> Result<Value> {
         let mut registry = Registry::open(self.database_path()?)?;
+        if let Some(secret) = self.optional_key() {
+            registry.forbid_secret(secret);
+        }
         match command {
             Command::Check => self.check(),
             Command::Auth(auth) => self.auth(auth),
@@ -142,10 +174,7 @@ fn sync_execution_status(registry: &mut Registry, task_id: &str, response: &Valu
     let Some(mut execution) = registry.execution_by_task_id(task_id)? else {
         return Ok(());
     };
-    if matches!(
-        execution.status.as_str(),
-        "succeeded" | "failed" | "cancelled"
-    ) {
+    if execution.is_terminal() {
         return Ok(());
     }
     match response["status"]
@@ -155,23 +184,28 @@ fn sync_execution_status(registry: &mut Registry, task_id: &str, response: &Valu
         .as_str()
     {
         "SUCCESS" => {
-            execution.status = "succeeded".into();
-            execution.error = None;
-            mark_execution_finished(&mut execution);
+            execution.mark_succeeded(execution.outputs.clone(), now_ms());
         }
-        "FAILED" | "CANCELLED" => {
-            execution.status = "failed".into();
-            execution.error = Some(
+        "FAILED" => {
+            execution.mark_failed(
                 response["errorMessage"]
                     .as_str()
                     .filter(|message| !message.is_empty())
-                    .unwrap_or("任务失败")
-                    .into(),
+                    .unwrap_or("任务失败"),
+                now_ms(),
             );
-            mark_execution_finished(&mut execution);
         }
-        "RUNNING" => execution.status = "running".into(),
-        "QUEUED" | "PENDING" => execution.status = "submitted".into(),
+        "CANCELLED" => {
+            execution.mark_cancelled(
+                response["errorMessage"]
+                    .as_str()
+                    .filter(|message| !message.is_empty())
+                    .unwrap_or("任务已取消"),
+                now_ms(),
+            );
+        }
+        "RUNNING" => execution.mark_running(),
+        "QUEUED" | "PENDING" => execution.mark_queued(),
         _ => {}
     }
     registry.upsert_execution(&execution)
@@ -181,18 +215,7 @@ fn sync_execution_result(registry: &mut Registry, task_id: &str, result: &Value)
     let Some(mut execution) = registry.execution_by_task_id(task_id)? else {
         return Ok(());
     };
-    execution.status = "succeeded".into();
-    execution.error = None;
-    execution.outputs = result["files"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(str::to_owned)
-        .collect();
-    execution.cost = result["cost"].as_str().map(str::to_owned);
-    execution.duration_ms = result["duration"].as_i64().map(|seconds| seconds * 1000);
-    mark_execution_finished(&mut execution);
+    execution.mark_succeeded_from_result(result, now_ms());
     registry.upsert_execution(&execution)
 }
 
@@ -200,24 +223,16 @@ fn mark_task_failed(registry: &mut Registry, task_id: &str, error: &Error) -> Re
     let Some(mut execution) = registry.execution_by_task_id(task_id)? else {
         return Ok(());
     };
-    execution.status = "failed".into();
-    execution.error = Some(error.message.clone());
-    mark_execution_finished(&mut execution);
+    execution.mark_failed(error.message.clone(), now_ms());
     registry.upsert_execution(&execution)
 }
 
-fn mark_execution_finished(execution: &mut rh_cli::registry::Execution) {
-    let finished_at = SystemTime::now()
+fn now_ms() -> i64 {
+    SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()
         .map(|duration| duration.as_millis() as i64)
-        .unwrap_or_default();
-    execution.finished_at = Some(finished_at);
-    if execution.duration_ms.is_none() {
-        execution.duration_ms = execution
-            .started_at
-            .map(|started_at| (finished_at - started_at).max(0));
-    }
+        .unwrap_or_default()
 }
 
 fn display(value: &Value, json: bool, mut output: impl Write) -> io::Result<()> {
@@ -277,7 +292,7 @@ fn main() -> ExitCode {
                 json!({"error":error.code,"message":error.message,"detail":error.detail});
             ctx.redact(&mut value);
             if ctx.json {
-                println!("{value}");
+                eprintln!("{value}");
             } else {
                 eprintln!("{value:#}");
             }

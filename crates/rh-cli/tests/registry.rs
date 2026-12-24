@@ -1,4 +1,4 @@
-use rh_cli::registry::{App, AppParameter, Execution, ParameterType, Registry};
+use rh_cli::registry::{App, AppParameter, Execution, ExecutionStatus, ParameterType, Registry};
 use serde_json::json;
 use std::{
     path::PathBuf,
@@ -66,9 +66,77 @@ fn app_and_parameters_round_trip_together() {
 }
 
 #[test]
+fn registered_apps_can_be_selected_by_uuid_name_or_remote_id() {
+    let workspace = tempfile::tempdir().unwrap();
+    let mut registry = Registry::open(workspace.path().join("rh.sqlite3")).unwrap();
+    let app = App::new("动作替换", "2079168949203304450");
+    registry.upsert_app(&app).unwrap();
+
+    for selector in [app.id.as_str(), app.name.as_str(), app.remote_id.as_str()] {
+        assert_eq!(registry.find_app(selector).unwrap(), app);
+    }
+    assert_eq!(
+        registry.find_app("missing").unwrap_err().code,
+        "APP_NOT_FOUND"
+    );
+}
+
+#[test]
+fn configuring_required_and_select_parameters_enables_local_validation() {
+    let workspace = tempfile::tempdir().unwrap();
+    let mut registry = Registry::open(workspace.path().join("rh.sqlite3")).unwrap();
+    let mut app = App::new("动作替换", "remote-app");
+    app.parameters.push(AppParameter {
+        name: "mode".into(),
+        node_id: "305".into(),
+        field_name: "mode".into(),
+        parameter_type: ParameterType::Select,
+        required: false,
+        default_value: None,
+        description: "模式".into(),
+        allowed_values: vec![],
+        active: true,
+    });
+    registry.upsert_app(&app).unwrap();
+
+    let configured = registry
+        .configure_parameter(
+            &app.id,
+            "mode",
+            Some(true),
+            Some(vec![json!("fast"), json!("slow")]),
+        )
+        .unwrap();
+
+    assert!(configured.parameters[0].required);
+    assert_eq!(
+        configured.parameters[0].allowed_values,
+        [json!("fast"), json!("slow")]
+    );
+    assert_eq!(
+        configured.resolve_parameters(&[]).unwrap_err().code,
+        "MISSING_PARAMETER"
+    );
+    assert_eq!(
+        configured
+            .resolve_parameters(&[("mode".into(), json!("invalid"))])
+            .unwrap_err()
+            .code,
+        "INVALID_PARAMETER"
+    );
+    assert_eq!(
+        configured
+            .resolve_parameters(&[("mode".into(), json!("fast"))])
+            .unwrap()[0]
+            .value,
+        json!("fast")
+    );
+}
+
+#[test]
 fn inactive_parameters_are_ignored_by_defaults_and_rejected_as_overrides() {
     let workspace = tempfile::tempdir().unwrap();
-    let registry = Registry::open(workspace.path().join("rh.sqlite3")).unwrap();
+    let _registry = Registry::open(workspace.path().join("rh.sqlite3")).unwrap();
     let mut app = App::new("动作迁移", "remote-app");
     app.parameters.push(AppParameter {
         name: "video".into(),
@@ -82,13 +150,49 @@ fn inactive_parameters_are_ignored_by_defaults_and_rejected_as_overrides() {
         active: false,
     });
 
-    assert!(registry.resolve_parameters(&app, &[]).unwrap().is_empty());
+    assert!(app.resolve_parameters(&[]).unwrap().is_empty());
     assert_eq!(
-        registry
-            .resolve_parameters(&app, &[("video".into(), json!("override.mp4"))])
+        app.resolve_parameters(&[("video".into(), json!("override.mp4"))])
             .unwrap_err()
             .code,
         "INACTIVE_PARAMETER"
+    );
+}
+
+#[test]
+fn remote_file_defaults_are_preserved_while_local_overrides_must_exist() {
+    let workspace = tempfile::tempdir().unwrap();
+    let local = workspace.path().join("dance.mp4");
+    std::fs::write(&local, b"video").unwrap();
+    let mut app = App::new("动作迁移", "remote-app");
+    app.parameters.push(AppParameter {
+        name: "video".into(),
+        node_id: "275".into(),
+        field_name: "video".into(),
+        parameter_type: ParameterType::File,
+        required: true,
+        default_value: Some(json!("old.mp4")),
+        description: "待替换视频".into(),
+        allowed_values: vec![],
+        active: true,
+    });
+
+    let default = &app.resolve_parameters(&[]).unwrap()[0];
+    assert_eq!(default.value, json!("old.mp4"));
+    assert!(!default.overridden);
+
+    let override_value = json!(local.to_str().unwrap());
+    let resolved = &app
+        .resolve_parameters(&[("video".into(), override_value.clone())])
+        .unwrap()[0];
+    assert_eq!(resolved.value, override_value);
+    assert!(resolved.overridden);
+
+    assert_eq!(
+        app.resolve_parameters(&[("video".into(), json!("missing.mp4"))])
+            .unwrap_err()
+            .code,
+        "FILE_NOT_FOUND"
     );
 }
 
@@ -183,7 +287,7 @@ fn execution_and_outputs_round_trip_together() {
     registry.upsert_app(&app).unwrap();
     let mut execution = Execution::new(&app.id, json!({"video": "./dance.mp4"}));
     execution.task_id = Some("task-42".into());
-    execution.status = "succeeded".into();
+    execution.status = ExecutionStatus::Succeeded;
     execution.cost = Some("1.25".into());
     execution.duration_ms = Some(5_200);
     execution.outputs = vec![".rh/outputs/dance/task-42/video.mp4".into()];
@@ -203,9 +307,9 @@ fn execution_history_lists_an_apps_runs_newest_first() {
     registry.upsert_app(&other).unwrap();
 
     let mut older = Execution::new(&app.id, json!({"video": "old.mp4"}));
-    older.status = "succeeded".into();
+    older.status = ExecutionStatus::Succeeded;
     let mut newest = Execution::new(&app.id, json!({"video": "new.mp4"}));
-    newest.status = "failed".into();
+    newest.status = ExecutionStatus::Failed;
     let unrelated = Execution::new(&other.id, json!({}));
     registry.upsert_execution(&older).unwrap();
     registry.upsert_execution(&newest).unwrap();
@@ -271,10 +375,10 @@ fn execution_reservation_enforces_the_app_limit_and_allows_an_explicit_override(
     let app = App::new("动作迁移", "remote-app");
     registry.upsert_app(&app).unwrap();
     let mut first = Execution::new(&app.id, json!({}));
-    first.status = "pending".into();
+    first.status = ExecutionStatus::Pending;
     registry.reserve_execution(&first, None).unwrap();
     let mut second = Execution::new(&app.id, json!({}));
-    second.status = "pending".into();
+    second.status = ExecutionStatus::Pending;
 
     assert_eq!(
         registry.reserve_execution(&second, None).unwrap_err().code,
@@ -283,12 +387,12 @@ fn execution_reservation_enforces_the_app_limit_and_allows_an_explicit_override(
     assert_eq!(registry.execution(&second.id).unwrap(), None);
 
     registry.reserve_execution(&second, Some(2)).unwrap();
-    first.status = "succeeded".into();
-    second.status = "succeeded".into();
+    first.status = ExecutionStatus::Succeeded;
+    second.status = ExecutionStatus::Succeeded;
     registry.upsert_execution(&first).unwrap();
     registry.upsert_execution(&second).unwrap();
     let mut third = Execution::new(&app.id, json!({}));
-    third.status = "pending".into();
+    third.status = ExecutionStatus::Pending;
     registry.reserve_execution(&third, None).unwrap();
 }
 
@@ -396,6 +500,59 @@ fn api_key_fields_are_rejected_before_anything_is_written() {
             .windows(secret.len())
             .any(|window| window == secret.as_bytes())
     );
+}
+
+#[test]
+fn cli_rejects_the_active_api_key_as_a_persisted_parameter_value() {
+    let workspace = tempfile::tempdir().unwrap();
+    let database = workspace.path().join("rh.sqlite3");
+    let secret = "cli-secret-value-that-must-not-enter-sqlite";
+    let mut app = App::new("动作迁移", "remote-app");
+    app.parameters.push(AppParameter {
+        name: "prompt".into(),
+        node_id: "10".into(),
+        field_name: "prompt".into(),
+        parameter_type: ParameterType::String,
+        required: false,
+        default_value: None,
+        description: String::new(),
+        allowed_values: vec![],
+        active: true,
+    });
+    Registry::open(&database).unwrap().upsert_app(&app).unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_rh"))
+        .args(["--database"])
+        .arg(&database)
+        .args([
+            "--api-key",
+            secret,
+            "registry",
+            "set-default",
+            "动作迁移",
+            "--param",
+        ])
+        .arg(format!("prompt={secret}"))
+        .arg("--json")
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(error["error"], "API_KEY_FORBIDDEN");
+    drop(app);
+    for suffix in ["", "-wal", "-shm"] {
+        let candidate = PathBuf::from(format!("{}{suffix}", database.display()));
+        if candidate.is_file() {
+            assert!(
+                !std::fs::read(candidate)
+                    .unwrap()
+                    .windows(secret.len())
+                    .any(|window| window == secret.as_bytes())
+            );
+        }
+    }
 }
 
 #[test]
@@ -670,7 +827,7 @@ fn cli_refuses_inactive_or_at_limit_app_runs_before_calling_runninghub() {
     let app = App::new("动作迁移", "123456789012");
     registry.upsert_app(&app).unwrap();
     let mut running = Execution::new(&app.id, json!({}));
-    running.status = "pending".into();
+    running.status = ExecutionStatus::Pending;
     registry.upsert_execution(&running).unwrap();
 
     let limited = Command::new(env!("CARGO_BIN_EXE_rh"))
@@ -687,10 +844,11 @@ fn cli_refuses_inactive_or_at_limit_app_runs_before_calling_runninghub() {
         .output()
         .unwrap();
     assert!(!limited.status.success());
-    let limited_error: serde_json::Value = serde_json::from_slice(&limited.stdout).unwrap();
+    assert!(limited.stdout.is_empty());
+    let limited_error: serde_json::Value = serde_json::from_slice(&limited.stderr).unwrap();
     assert_eq!(limited_error["error"], "CONCURRENCY_LIMIT");
 
-    running.status = "succeeded".into();
+    running.status = ExecutionStatus::Succeeded;
     registry.upsert_execution(&running).unwrap();
     registry.set_app_active(&app.id, false).unwrap();
     let inactive = Command::new(env!("CARGO_BIN_EXE_rh"))
@@ -707,7 +865,8 @@ fn cli_refuses_inactive_or_at_limit_app_runs_before_calling_runninghub() {
         .output()
         .unwrap();
     assert!(!inactive.status.success());
-    let inactive_error: serde_json::Value = serde_json::from_slice(&inactive.stdout).unwrap();
+    assert!(inactive.stdout.is_empty());
+    let inactive_error: serde_json::Value = serde_json::from_slice(&inactive.stderr).unwrap();
     assert_eq!(inactive_error["error"], "APP_INACTIVE");
 }
 

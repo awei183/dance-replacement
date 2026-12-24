@@ -6,6 +6,7 @@ fn context(path: PathBuf) -> Context {
         json: false,
         verbose: false,
         output_dir: path.with_file_name("out"),
+        database: None,
         path,
         key: Some("sensitive-api-key".to_owned()),
         source: "cli",

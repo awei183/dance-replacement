@@ -1,0 +1,345 @@
+use rh_cli::registry::{App, AppParameter, Execution, ParameterType, Registry};
+use serde_json::json;
+use std::{
+    path::PathBuf,
+    process::Command,
+    sync::{Arc, Barrier},
+};
+
+#[test]
+fn opening_registry_creates_parent_directory_and_wal_database() {
+    let workspace = tempfile::tempdir().unwrap();
+    let path = workspace.path().join(".rh/rh.sqlite3");
+
+    let registry = Registry::open(&path).unwrap();
+
+    assert_eq!(registry.path(), path);
+    assert!(path.is_file());
+    let connection = rusqlite::Connection::open(&path).unwrap();
+    let journal_mode: String = connection
+        .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(journal_mode, "wal");
+}
+
+#[test]
+fn fresh_registry_applies_each_numbered_migration_once() {
+    let workspace = tempfile::tempdir().unwrap();
+    let path = workspace.path().join("rh.sqlite3");
+
+    drop(Registry::open(&path).unwrap());
+    drop(Registry::open(&path).unwrap());
+
+    let connection = rusqlite::Connection::open(&path).unwrap();
+    let mut statement = connection
+        .prepare("SELECT version FROM schema_migrations ORDER BY version")
+        .unwrap();
+    let versions = statement
+        .query_map([], |row| row.get::<_, i64>(0))
+        .unwrap()
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(versions, [1, 2]);
+}
+
+#[test]
+fn app_and_parameters_round_trip_together() {
+    let workspace = tempfile::tempdir().unwrap();
+    let path = workspace.path().join("rh.sqlite3");
+    let mut registry = Registry::open(&path).unwrap();
+    let mut app = App::new("动作迁移", "1877265245566922800");
+    app.parameters.push(AppParameter {
+        name: "video".into(),
+        node_id: "275".into(),
+        field_name: "video".into(),
+        parameter_type: ParameterType::File,
+        required: true,
+        default_value: None,
+        description: "待替换的视频".into(),
+        allowed_values: vec![],
+        active: true,
+    });
+
+    registry.upsert_app(&app).unwrap();
+
+    assert_eq!(registry.app(&app.id).unwrap(), Some(app));
+}
+
+#[test]
+fn failed_app_update_rolls_back_the_app_and_all_parameters() {
+    let workspace = tempfile::tempdir().unwrap();
+    let mut registry = Registry::open(workspace.path().join("rh.sqlite3")).unwrap();
+    let mut app = App::new("动作迁移", "remote-app");
+    app.parameters.push(AppParameter {
+        name: "video".into(),
+        node_id: "1".into(),
+        field_name: "video".into(),
+        parameter_type: ParameterType::File,
+        required: true,
+        default_value: None,
+        description: String::new(),
+        allowed_values: vec![],
+        active: true,
+    });
+    registry.upsert_app(&app).unwrap();
+
+    let mut invalid_update = app.clone();
+    invalid_update.description = "must roll back".into();
+    invalid_update.parameters.push(app.parameters[0].clone());
+    assert!(registry.upsert_app(&invalid_update).is_err());
+
+    assert_eq!(registry.app(&app.id).unwrap(), Some(app));
+}
+
+#[test]
+fn upgrading_a_version_one_database_preserves_app_data() {
+    let workspace = tempfile::tempdir().unwrap();
+    let path = workspace.path().join("rh.sqlite3");
+    let app = App::new("动作迁移", "remote-app");
+    {
+        let mut registry = Registry::open(&path).unwrap();
+        registry.upsert_app(&app).unwrap();
+    }
+    {
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        connection
+            .execute_batch(
+                "DROP TABLE execution_outputs;
+                 DROP TABLE executions;
+                 DELETE FROM schema_migrations WHERE version = 2;",
+            )
+            .unwrap();
+    }
+
+    let registry = Registry::open(&path).unwrap();
+
+    assert_eq!(registry.app(&app.id).unwrap(), Some(app));
+    let connection = rusqlite::Connection::open(&path).unwrap();
+    let version: i64 = connection
+        .query_row(
+            "SELECT version FROM schema_migrations WHERE name = 'executions'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(version, 2);
+}
+
+#[test]
+fn execution_and_outputs_round_trip_together() {
+    let workspace = tempfile::tempdir().unwrap();
+    let mut registry = Registry::open(workspace.path().join("rh.sqlite3")).unwrap();
+    let app = App::new("动作迁移", "remote-app");
+    registry.upsert_app(&app).unwrap();
+    let mut execution = Execution::new(&app.id, json!({"video": "./dance.mp4"}));
+    execution.task_id = Some("task-42".into());
+    execution.status = "succeeded".into();
+    execution.cost = Some("1.25".into());
+    execution.duration_ms = Some(5_200);
+    execution.outputs = vec![".rh/outputs/dance/task-42/video.mp4".into()];
+
+    registry.upsert_execution(&execution).unwrap();
+
+    assert_eq!(registry.execution(&execution.id).unwrap(), Some(execution));
+}
+
+#[test]
+fn execution_for_missing_app_is_rejected_by_foreign_key() {
+    let workspace = tempfile::tempdir().unwrap();
+    let mut registry = Registry::open(workspace.path().join("rh.sqlite3")).unwrap();
+    let execution = Execution::new("missing-app", json!({}));
+
+    assert!(registry.upsert_execution(&execution).is_err());
+    assert_eq!(registry.execution(&execution.id).unwrap(), None);
+}
+
+#[test]
+fn failed_output_insert_rolls_back_the_execution_record() {
+    let workspace = tempfile::tempdir().unwrap();
+    let mut registry = Registry::open(workspace.path().join("rh.sqlite3")).unwrap();
+    let app = App::new("动作迁移", "remote-app");
+    registry.upsert_app(&app).unwrap();
+    let mut execution = Execution::new(&app.id, json!({}));
+    execution.outputs.push(String::new());
+
+    assert!(registry.upsert_execution(&execution).is_err());
+    assert_eq!(registry.execution(&execution.id).unwrap(), None);
+}
+
+#[test]
+fn api_key_fields_are_rejected_before_anything_is_written() {
+    let workspace = tempfile::tempdir().unwrap();
+    let path = workspace.path().join("rh.sqlite3");
+    let mut registry = Registry::open(&path).unwrap();
+    let app = App::new("动作迁移", "remote-app");
+    registry.upsert_app(&app).unwrap();
+    let secret = "secret-that-must-never-reach-sqlite";
+    let execution = Execution::new(
+        &app.id,
+        json!({"prompt": "dance", "nested": {"api_key": secret}}),
+    );
+
+    let error = registry.upsert_execution(&execution).unwrap_err();
+
+    assert_eq!(error.code, "API_KEY_FORBIDDEN");
+    assert_eq!(registry.execution(&execution.id).unwrap(), None);
+    drop(registry);
+    let mut database_files = Vec::new();
+    for suffix in ["", "-wal", "-shm"] {
+        let candidate = PathBuf::from(format!("{}{suffix}", path.display()));
+        if candidate.is_file() {
+            database_files.extend(std::fs::read(candidate).unwrap());
+        }
+    }
+    assert!(
+        !database_files
+            .windows(secret.len())
+            .any(|window| window == secret.as_bytes())
+    );
+}
+
+#[test]
+fn cli_reports_and_creates_the_default_database_without_storing_its_api_key() {
+    let workspace = tempfile::tempdir().unwrap();
+    let secret = "cli-secret-that-must-not-be-stored";
+    let output = Command::new(env!("CARGO_BIN_EXE_rh"))
+        .current_dir(workspace.path())
+        .env_remove("RH_DATABASE_PATH")
+        .args(["--api-key", secret, "registry", "path", "--json"])
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let response: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let expected = workspace
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join(".rh/rh.sqlite3");
+    assert_eq!(
+        response["database_path"],
+        expected.to_string_lossy().as_ref()
+    );
+    assert!(expected.is_file());
+    for suffix in ["", "-wal", "-shm"] {
+        let candidate = PathBuf::from(format!("{}{suffix}", expected.display()));
+        if candidate.is_file() {
+            assert!(
+                !std::fs::read(candidate)
+                    .unwrap()
+                    .windows(secret.len())
+                    .any(|window| window == secret.as_bytes())
+            );
+        }
+    }
+}
+
+#[test]
+fn existing_cli_commands_initialize_the_registry_without_changing_their_output() {
+    let workspace = tempfile::tempdir().unwrap();
+    let database = workspace.path().join(".rh/rh.sqlite3");
+    let output = Command::new(env!("CARGO_BIN_EXE_rh"))
+        .current_dir(workspace.path())
+        .env_remove("RH_DATABASE_PATH")
+        .args(["model", "list", "--type", "image", "--json"])
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let response: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(response["endpoints"].is_array());
+    assert!(database.is_file());
+}
+
+#[test]
+fn cli_database_path_prefers_the_option_over_the_environment() {
+    let workspace = tempfile::tempdir().unwrap();
+    let from_environment = workspace.path().join("environment.sqlite3");
+    let from_option = workspace.path().join("explicit.sqlite3");
+    let output = Command::new(env!("CARGO_BIN_EXE_rh"))
+        .current_dir(workspace.path())
+        .env("RH_DATABASE_PATH", &from_environment)
+        .arg("--database")
+        .arg(&from_option)
+        .args(["registry", "path", "--json"])
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let response: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        PathBuf::from(response["database_path"].as_str().unwrap()),
+        std::path::absolute(&from_option).unwrap()
+    );
+    assert!(from_option.is_file());
+    assert!(!from_environment.exists());
+}
+
+#[test]
+fn cli_database_path_uses_the_environment_override() {
+    let workspace = tempfile::tempdir().unwrap();
+    let from_environment = workspace.path().join("environment.sqlite3");
+    let output = Command::new(env!("CARGO_BIN_EXE_rh"))
+        .current_dir(workspace.path())
+        .env("RH_DATABASE_PATH", &from_environment)
+        .args(["registry", "path", "--json"])
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let response: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        PathBuf::from(response["database_path"].as_str().unwrap()),
+        std::path::absolute(&from_environment).unwrap()
+    );
+    assert!(from_environment.is_file());
+}
+
+#[test]
+fn separate_registry_connections_can_write_concurrently() {
+    let workspace = tempfile::tempdir().unwrap();
+    let path = workspace.path().join("rh.sqlite3");
+    drop(Registry::open(&path).unwrap());
+    let apps = (0..4)
+        .map(|index| App::new(format!("app-{index}"), format!("remote-{index}")))
+        .collect::<Vec<_>>();
+    let barrier = Arc::new(Barrier::new(apps.len() + 1));
+    let writers = apps
+        .iter()
+        .cloned()
+        .map(|app| {
+            let path = path.clone();
+            let barrier = Arc::clone(&barrier);
+            std::thread::spawn(move || {
+                let mut registry = Registry::open(path).unwrap();
+                barrier.wait();
+                registry.upsert_app(&app).unwrap();
+            })
+        })
+        .collect::<Vec<_>>();
+    barrier.wait();
+    for writer in writers {
+        writer.join().unwrap();
+    }
+
+    let registry = Registry::open(&path).unwrap();
+    for app in apps {
+        assert_eq!(registry.app(&app.id).unwrap(), Some(app));
+    }
+}

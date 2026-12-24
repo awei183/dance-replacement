@@ -50,6 +50,7 @@ cargo run -q -- fetch '任务ID' result.mp4
 ```bash
 # 一次编译后运行 rh 子命令
 cargo run -p rh-cli -- auth set-key YOUR_RUNNINGHUB_API_KEY
+cargo run -p rh-cli -- registry path
 cargo run -p rh-cli -- check
 cargo run -p rh-cli -- model list --type video
 cargo run -p rh-cli -- model run -e rhart-image-n-pro/text-to-image -p "a cute dog"

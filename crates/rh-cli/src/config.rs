@@ -22,6 +22,7 @@ pub(crate) struct Context {
     pub json: bool,
     pub verbose: bool,
     pub output_dir: PathBuf,
+    database: Option<PathBuf>,
     path: PathBuf,
     key: Option<String>,
     source: &'static str,
@@ -84,7 +85,13 @@ fn resolve_output_dir(
 }
 
 impl Context {
-    pub fn load(cli: Option<String>, dir: Option<PathBuf>, json: bool, verbose: bool) -> Self {
+    pub fn load(
+        cli: Option<String>,
+        dir: Option<PathBuf>,
+        database: Option<PathBuf>,
+        json: bool,
+        verbose: bool,
+    ) -> Self {
         let (var, default) = if cfg!(windows) {
             ("APPDATA", "AppData/Roaming")
         } else {
@@ -117,6 +124,7 @@ impl Context {
             json,
             verbose,
             output_dir: expand(&output_dir),
+            database,
             path,
             key,
             source,
@@ -129,6 +137,9 @@ impl Context {
                 "请设置 RUNNINGHUB_API_KEY 或执行 rh auth set-key",
             )
         })
+    }
+    pub fn database_path(&self) -> Result<PathBuf> {
+        rh_cli::registry::configured_database_path(self.database.as_deref())
     }
     fn prefix(&self) -> Option<String> {
         self.key.as_ref().map(|s| {

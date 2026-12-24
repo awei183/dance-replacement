@@ -27,3 +27,4 @@ rustc-ice-*.txt
 .claude/
 .codex/
 graphify-out/
+.screenshots/

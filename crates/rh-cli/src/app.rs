@@ -159,12 +159,20 @@ fn run_app(
         registry.ensure_execution_capacity(&app.id, options.max_concurrency)?;
     }
     let client = ctx.client()?;
-    let nodes = prepare_run_nodes(&client, key, &id, &registered, &options)?;
-    let body = submit_body(key, numeric_id, nodes, &options.instance_type);
+    let prepared = prepare_run_nodes(&client, key, &id, &registered, &options)?;
+    let body = submit_body(key, numeric_id, prepared.nodes, &options.instance_type);
     let mut execution = registered.as_ref().map(|app| {
         rh_cli::registry::Execution::new(
             &app.id,
-            json!({"nodes": body["nodeInfoList"], "webappId": id}),
+            json!({
+                "parameters": prepared.parameters,
+                "nodes": body["nodeInfoList"],
+                "direct": {
+                    "node": options.node,
+                    "file": options.file,
+                },
+                "webappId": id,
+            }),
         )
     });
     if let Some(record) = &mut execution {
@@ -189,6 +197,11 @@ fn run_app(
     }
 }
 
+struct PreparedRun {
+    nodes: Vec<Value>,
+    parameters: Vec<Value>,
+}
+
 fn resolve_run_target(
     registry: &rh_cli::registry::Registry,
     selector: &str,
@@ -209,8 +222,9 @@ fn prepare_run_nodes(
     id: &str,
     registered: &Option<rh_cli::registry::App>,
     options: &RunOptions,
-) -> Result<Vec<Value>> {
+) -> Result<PreparedRun> {
     let mut nodes = get_nodes(client, key, id)?;
+    let mut parameters = Vec::new();
     if let Some(app) = registered {
         let mut values = match options.json_params.as_deref() {
             Some(raw) => crate::assignment::parse_json_object(raw)?,
@@ -223,6 +237,7 @@ fn prepare_run_nodes(
             &options.image,
         )?);
         let resolved = app.resolve_parameters(&values)?;
+        parameters = parameter_snapshot(&resolved)?;
         apply_registered_parameters(&mut nodes, &resolved, |path| client.upload(path))?;
     } else if !options.param.is_empty()
         || options.json_params.is_some()
@@ -237,7 +252,7 @@ fn prepare_run_nodes(
     apply_modifications(&mut nodes, &options.node, &options.file, |path| {
         client.upload(path)
     })?;
-    Ok(nodes)
+    Ok(PreparedRun { nodes, parameters })
 }
 
 fn submit_async_run(
@@ -482,9 +497,15 @@ fn apply_registered_parameters(
             .map(str::to_owned)
             .unwrap_or_else(|| item.value.to_string());
         if item.parameter.parameter_type == rh_cli::registry::ParameterType::File
-            && (item.overridden || Path::new(&text).is_file())
+            && item.source != rh_cli::registry::ParameterValueSource::RemoteDefault
         {
             let path = expand_home(&text);
+            if !path.is_file() {
+                return Err(Error::new(
+                    "FILE_NOT_FOUND",
+                    format!("文件不存在：{}", path.display()),
+                ));
+            }
             let data = upload(&path)?;
             text = data["fileName"]
                 .as_str()
@@ -510,16 +531,18 @@ fn shortcut_overrides(
     let mut used = std::collections::HashSet::new();
     let mut values = Vec::new();
     if let Some(path) = video {
-        let parameter = file_shortcut_parameter(app, "video", &used).ok_or_else(|| {
-            Error::new("SHORTCUT_PARAMETER_NOT_FOUND", "应用没有可用的视频文件参数")
-        })?;
+        let parameter = file_shortcut_parameter(app, rh_cli::registry::MediaKind::Video, &used)
+            .ok_or_else(|| {
+                Error::new("SHORTCUT_PARAMETER_NOT_FOUND", "应用没有可用的视频文件参数")
+            })?;
         used.insert(parameter.name.clone());
         values.push((parameter.name.clone(), json!(path)));
     }
     for path in images {
-        let parameter = file_shortcut_parameter(app, "image", &used).ok_or_else(|| {
-            Error::new("SHORTCUT_PARAMETER_NOT_FOUND", "应用没有足够的图片文件参数")
-        })?;
+        let parameter = file_shortcut_parameter(app, rh_cli::registry::MediaKind::Image, &used)
+            .ok_or_else(|| {
+                Error::new("SHORTCUT_PARAMETER_NOT_FOUND", "应用没有足够的图片文件参数")
+            })?;
         used.insert(parameter.name.clone());
         values.push((parameter.name.clone(), json!(path)));
     }
@@ -528,29 +551,58 @@ fn shortcut_overrides(
 
 fn file_shortcut_parameter<'a>(
     app: &'a rh_cli::registry::App,
-    kind: &str,
+    kind: rh_cli::registry::MediaKind,
     used: &std::collections::HashSet<String>,
 ) -> Option<&'a rh_cli::registry::AppParameter> {
-    let matching = |parameter: &&rh_cli::registry::AppParameter| {
+    let candidates = app.parameters.iter().filter(|parameter| {
         parameter.active
             && parameter.parameter_type == rh_cli::registry::ParameterType::File
+            && parameter.media_kind == Some(kind)
             && !used.contains(&parameter.name)
-            && (parameter.name.eq_ignore_ascii_case(kind)
-                || parameter.field_name.eq_ignore_ascii_case(kind))
-    };
-    app.parameters
-        .iter()
-        .filter(matching)
-        .chain(app.parameters.iter().filter(|parameter| {
-            parameter.active
-                && parameter.parameter_type == rh_cli::registry::ParameterType::File
-                && !used.contains(&parameter.name)
-        }))
+    });
+    let exact_name = kind.as_str();
+    let mut matching = candidates.clone();
+    matching
         .find(|parameter| {
-            !used.contains(&parameter.name)
-                && parameter.active
-                && parameter.parameter_type == rh_cli::registry::ParameterType::File
+            parameter.name.eq_ignore_ascii_case(exact_name)
+                || parameter.field_name.eq_ignore_ascii_case(exact_name)
         })
+        .or_else(|| candidates.into_iter().next())
+}
+
+fn parameter_snapshot(resolved: &[rh_cli::registry::ResolvedParameter]) -> Result<Vec<Value>> {
+    resolved
+        .iter()
+        .map(|item| {
+            let mut snapshot = json!({
+                "name": item.parameter.name,
+                "node_id": item.parameter.node_id,
+                "field_name": item.parameter.field_name,
+                "value": item.value,
+                "source": item.source,
+            });
+            if let Some(kind) = item.parameter.media_kind {
+                snapshot["media_kind"] = json!(kind);
+            }
+            if item.parameter.parameter_type == rh_cli::registry::ParameterType::File
+                && item.source != rh_cli::registry::ParameterValueSource::RemoteDefault
+            {
+                let raw_path = item.value.as_str().ok_or_else(|| {
+                    Error::new(
+                        "INVALID_PARAMETER",
+                        format!("参数 {} 的值不是文件路径", item.parameter.name),
+                    )
+                })?;
+                let path = expand_home(raw_path);
+                let metadata = std::fs::metadata(&path)?;
+                snapshot["local_file"] = json!({
+                    "path": std::fs::canonicalize(&path)?,
+                    "size_bytes": metadata.len(),
+                });
+            }
+            Ok(snapshot)
+        })
+        .collect()
 }
 
 fn expand_home(value: &str) -> PathBuf {

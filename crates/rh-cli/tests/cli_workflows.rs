@@ -221,12 +221,12 @@ fn cli_imports_configures_runs_and_records_a_registered_app_synchronously() {
         .iter()
         .find(|node| node["fieldName"] == "prompt")
         .unwrap();
-    let video = nodes
+    let submitted_video = nodes
         .iter()
         .find(|node| node["fieldName"] == "video")
         .unwrap();
     assert_eq!(prompt["fieldValue"], "from-cli");
-    assert_eq!(video["fieldValue"], "uploaded/video.mp4");
+    assert_eq!(submitted_video["fieldValue"], "uploaded/video.mp4");
     assert!(query.starts_with("POST /openapi/v2/query "));
 
     let history = assert_success(&rh(
@@ -244,6 +244,20 @@ fn cli_imports_configures_runs_and_records_a_registered_app_synchronously() {
         record["input_parameters"]["nodes"][1]["fieldValue"],
         "from-cli"
     );
+    let inputs = record["input_parameters"]["parameters"]
+        .as_array()
+        .expect("history must retain the raw registered inputs");
+    let video_input = inputs
+        .iter()
+        .find(|input| input["name"] == "video")
+        .unwrap();
+    assert_eq!(video_input["value"], video_arg);
+    assert_eq!(video_input["source"], "override");
+    assert_eq!(
+        video_input["local_file"]["path"],
+        video.canonicalize().unwrap().to_str().unwrap()
+    );
+    assert_eq!(video_input["local_file"]["size_bytes"], 11);
 }
 
 #[test]
@@ -324,5 +338,264 @@ fn cli_submits_an_app_asynchronously_and_fetches_it_into_the_registered_layout()
     assert_eq!(
         history[0]["outputs"],
         json!([output.canonicalize().unwrap()])
+    );
+}
+
+#[test]
+fn cli_refreshes_remote_nodes_and_presists_the_reconciled_definition() {
+    let workspace = tempfile::tempdir().unwrap();
+    let database = workspace.path().join("rh.sqlite3");
+    let (origin, requests) = serve(vec![
+        json_reply(definition()),
+        json_reply(json!({
+            "code": 0,
+            "data": {
+                "webappName": "动作替换",
+                "nodeInfoList": [
+                    {
+                        "nodeId": "299",
+                        "fieldName": "image",
+                        "fieldType": "IMAGE",
+                        "fieldValue": "person.png",
+                        "description": "人物参考图"
+                    },
+                    {
+                        "nodeId": "301",
+                        "fieldName": "prompt",
+                        "fieldType": "STRING",
+                        "fieldValue": "remote-new",
+                        "description": "更新后的提示词"
+                    }
+                ]
+            }
+        })),
+    ]);
+
+    assert_success(&rh(
+        workspace.path(),
+        &database,
+        &origin,
+        &["registry", "import", APP_URL, "--json"],
+    ));
+    assert_success(&rh(
+        workspace.path(),
+        &database,
+        &origin,
+        &[
+            "registry",
+            "set-default",
+            "动作替换",
+            "--param",
+            "prompt=local-default",
+            "--json",
+        ],
+    ));
+
+    let refreshed = assert_success(&rh(
+        workspace.path(),
+        &database,
+        &origin,
+        &["registry", "refresh", "动作替换", "--json"],
+    ));
+    assert_eq!(refreshed["status"], "refreshed");
+    assert_eq!(refreshed["refresh"]["added"], 1);
+    assert_eq!(refreshed["refresh"]["disabled"], 1);
+    assert_eq!(refreshed["refresh"]["reactivated"], 0);
+    let parameters = refreshed["parameters"].as_array().unwrap();
+    let video = parameters
+        .iter()
+        .find(|parameter| parameter["field_name"] == "video")
+        .unwrap();
+    assert_eq!(video["active"], false);
+    assert_eq!(video["media_kind"], "video");
+    let prompt = parameters
+        .iter()
+        .find(|parameter| parameter["field_name"] == "prompt")
+        .unwrap();
+    assert_eq!(prompt["default_value"], "local-default");
+    assert_eq!(prompt["remote_default"], "remote-new");
+    assert_eq!(prompt["description"], "更新后的提示词");
+
+    let persisted = assert_success(&rh(
+        workspace.path(),
+        &database,
+        &origin,
+        &["registry", "show", "动作替换", "--json"],
+    ));
+    let persisted_video = persisted["parameters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|parameter| parameter["field_name"] == "video")
+        .unwrap();
+    assert_eq!(persisted_video["active"], false);
+    let persisted_image = persisted["parameters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|parameter| parameter["field_name"] == "image")
+        .unwrap();
+    assert_eq!(persisted_image["media_kind"], "image");
+
+    let requests = requests.try_iter().collect::<Vec<_>>();
+    assert_eq!(requests.len(), 2);
+    assert!(
+        requests
+            .iter()
+            .all(|request| request.starts_with("GET /api/webapp/apiCallDemo?"))
+    );
+}
+
+#[test]
+fn cli_set_param_enables_local_required_and_select_validation() {
+    let workspace = tempfile::tempdir().unwrap();
+    let database = workspace.path().join("rh.sqlite3");
+    let definition = json!({
+        "code": 0,
+        "data": {
+            "webappName": "动作替换",
+            "nodeInfoList": [
+                {
+                    "nodeId": "301",
+                    "fieldName": "prompt",
+                    "fieldType": "STRING",
+                    "description": "提示词"
+                },
+                {
+                    "nodeId": "305",
+                    "fieldName": "mode",
+                    "fieldType": "LIST",
+                    "fieldValue": "fast",
+                    "description": "模式"
+                }
+            ]
+        }
+    });
+    let (origin, requests) = serve(vec![
+        json_reply(definition.clone()),
+        json_reply(definition.clone()),
+        json_reply(definition),
+    ]);
+
+    assert_success(&rh(
+        workspace.path(),
+        &database,
+        &origin,
+        &["registry", "import", APP_URL, "--json"],
+    ));
+    let required = assert_success(&rh(
+        workspace.path(),
+        &database,
+        &origin,
+        &[
+            "registry",
+            "set-param",
+            "动作替换",
+            "prompt",
+            "--required",
+            "true",
+            "--json",
+        ],
+    ));
+    assert_eq!(required["parameters"][0]["required"], true);
+    let choices = assert_success(&rh(
+        workspace.path(),
+        &database,
+        &origin,
+        &[
+            "registry",
+            "set-param",
+            "动作替换",
+            "mode",
+            "--choice",
+            "fast",
+            "--choice",
+            "slow",
+            "--json",
+        ],
+    ));
+    assert_eq!(
+        choices["parameters"][1]["allowed_values"],
+        json!(["fast", "slow"])
+    );
+
+    let missing = rh(
+        workspace.path(),
+        &database,
+        &origin,
+        &["app", "run", "动作替换", "--json"],
+    );
+    assert!(!missing.status.success());
+    assert!(missing.stdout.is_empty());
+    let missing_error: Value = serde_json::from_slice(&missing.stderr).unwrap();
+    assert_eq!(missing_error["error"], "MISSING_PARAMETER");
+
+    let invalid = rh(
+        workspace.path(),
+        &database,
+        &origin,
+        &[
+            "app",
+            "run",
+            "动作替换",
+            "--param",
+            "prompt=ready",
+            "--param",
+            "mode=turbo",
+            "--json",
+        ],
+    );
+    assert!(!invalid.status.success());
+    assert!(invalid.stdout.is_empty());
+    let invalid_error: Value = serde_json::from_slice(&invalid.stderr).unwrap();
+    assert_eq!(invalid_error["error"], "INVALID_PARAMETER");
+
+    let requests = requests.try_iter().collect::<Vec<_>>();
+    assert_eq!(requests.len(), 3);
+    assert!(
+        requests
+            .iter()
+            .all(|request| request.starts_with("GET /api/webapp/apiCallDemo?"))
+    );
+}
+
+#[test]
+fn cli_image_shortcut_never_uses_a_video_node() {
+    let workspace = tempfile::tempdir().unwrap();
+    let database = workspace.path().join("rh.sqlite3");
+    let image = workspace.path().join("person.png");
+    fs::write(&image, b"image").unwrap();
+    let (origin, requests) = serve(vec![json_reply(definition()), json_reply(definition())]);
+
+    assert_success(&rh(
+        workspace.path(),
+        &database,
+        &origin,
+        &["registry", "import", APP_URL, "--json"],
+    ));
+    let output = rh(
+        workspace.path(),
+        &database,
+        &origin,
+        &[
+            "app",
+            "run",
+            "动作替换",
+            "--image",
+            image.to_str().unwrap(),
+            "--json",
+        ],
+    );
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(error["error"], "SHORTCUT_PARAMETER_NOT_FOUND");
+
+    let requests = requests.try_iter().collect::<Vec<_>>();
+    assert_eq!(requests.len(), 2);
+    assert!(
+        requests
+            .iter()
+            .all(|request| request.starts_with("GET /api/webapp/apiCallDemo?"))
     );
 }

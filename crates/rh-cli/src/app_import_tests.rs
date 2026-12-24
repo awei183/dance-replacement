@@ -45,7 +45,7 @@ fn importing_an_api_url_persists_the_app_and_all_node_metadata() {
     let origin = serve(json!({"code":0,"data":{
         "webappName":"远程动作迁移",
         "nodeInfoList":[
-            {"nodeId":"275","fieldName":"video","fieldType":"IMAGE","fieldValue":"old.mp4","description":"待替换视频"},
+            {"nodeId":"275","fieldName":"video","fieldType":"VIDEO","fieldValue":"old.mp4","description":"待替换视频"},
             {"nodeId":"299","fieldName":"image","fieldType":"IMAGE","fieldValue":"person.png","description":"人物参考图"},
             {"nodeId":"301","fieldName":"prompt","fieldType":"STRING","fieldValue":"dance","description":"提示词"},
             {"nodeId":"302","fieldName":"steps","fieldType":"INT","fieldValue":"28","description":"步数"},
@@ -82,7 +82,9 @@ fn importing_an_api_url_persists_the_app_and_all_node_metadata() {
                 parameter.node_id.as_str(),
                 parameter.field_name.as_str(),
                 parameter.parameter_type,
+                parameter.media_kind,
                 parameter.default_value.clone(),
+                parameter.remote_default.clone(),
                 parameter.description.as_str(),
             )
         })
@@ -94,6 +96,8 @@ fn importing_an_api_url_persists_the_app_and_all_node_metadata() {
                 "275",
                 "video",
                 ParameterType::File,
+                Some(crate::registry::MediaKind::Video),
+                None,
                 Some(json!("old.mp4")),
                 "待替换视频"
             ),
@@ -101,6 +105,8 @@ fn importing_an_api_url_persists_the_app_and_all_node_metadata() {
                 "299",
                 "image",
                 ParameterType::File,
+                Some(crate::registry::MediaKind::Image),
+                None,
                 Some(json!("person.png")),
                 "人物参考图"
             ),
@@ -108,6 +114,8 @@ fn importing_an_api_url_persists_the_app_and_all_node_metadata() {
                 "301",
                 "prompt",
                 ParameterType::String,
+                None,
+                None,
                 Some(json!("dance")),
                 "提示词"
             ),
@@ -115,6 +123,8 @@ fn importing_an_api_url_persists_the_app_and_all_node_metadata() {
                 "302",
                 "steps",
                 ParameterType::Integer,
+                None,
+                None,
                 Some(json!(28)),
                 "步数"
             ),
@@ -122,6 +132,8 @@ fn importing_an_api_url_persists_the_app_and_all_node_metadata() {
                 "303",
                 "strength",
                 ParameterType::Float,
+                None,
+                None,
                 Some(json!(0.75)),
                 "强度"
             ),
@@ -129,6 +141,8 @@ fn importing_an_api_url_persists_the_app_and_all_node_metadata() {
                 "304",
                 "loop",
                 ParameterType::Boolean,
+                None,
+                None,
                 Some(json!(false)),
                 "循环"
             ),
@@ -136,6 +150,8 @@ fn importing_an_api_url_persists_the_app_and_all_node_metadata() {
                 "305",
                 "mode",
                 ParameterType::Select,
+                None,
+                None,
                 Some(json!("fast")),
                 "模式"
             ),
@@ -176,13 +192,13 @@ fn importing_the_same_url_again_updates_metadata_and_nodes_in_place() {
         json!({"code":0,"data":{
             "webappName":"动作迁移",
             "nodeInfoList":[
-                {"nodeId":"275","fieldName":"video","fieldType":"IMAGE","fieldValue":"old.mp4","description":"旧视频"}
+                {"nodeId":"275","fieldName":"video","fieldType":"VIDEO","fieldValue":"old.mp4","description":"旧视频"}
             ]
         }}),
         json!({"code":0,"data":{
             "webappName":"动作迁移增强",
             "nodeInfoList":[
-                {"nodeId":"275","fieldName":"video","fieldType":"IMAGE","fieldValue":"new.mp4","description":"新视频"},
+                {"nodeId":"275","fieldName":"video","fieldType":"VIDEO","fieldValue":"new.mp4","description":"新视频"},
                 {"nodeId":"299","fieldName":"image","fieldType":"IMAGE","fieldValue":"person.png","description":"人物"}
             ]
         }}),
@@ -202,7 +218,8 @@ fn importing_the_same_url_again_updates_metadata_and_nodes_in_place() {
     assert_eq!(second.name, "动作迁移增强");
     assert_eq!(second.description, "新说明");
     assert_eq!(second.parameters.len(), 2);
-    assert_eq!(second.parameters[0].default_value, Some(json!("new.mp4")));
+    assert_eq!(second.parameters[0].default_value, None);
+    assert_eq!(second.parameters[0].remote_default, Some(json!("new.mp4")));
     assert_eq!(registry.list_apps().unwrap().len(), 1);
 }
 
@@ -212,7 +229,7 @@ fn refreshing_updates_remote_nodes_and_disables_removed_nodes_without_losing_his
         json!({"code":0,"data":{
             "webappName":"动作迁移",
             "nodeInfoList":[
-                {"nodeId":"275","fieldName":"video","fieldType":"IMAGE","fieldValue":"old.mp4","description":"旧视频"},
+                {"nodeId":"275","fieldName":"video","fieldType":"VIDEO","fieldValue":"old.mp4","description":"旧视频"},
                 {"nodeId":"299","fieldName":"image","fieldType":"IMAGE","fieldValue":"person.png","description":"人物"}
             ]
         }}),
@@ -245,7 +262,8 @@ fn refreshing_updates_remote_nodes_and_disables_removed_nodes_without_losing_his
         .find(|parameter| parameter.field_name == "video")
         .unwrap();
     assert!(!video.active);
-    assert_eq!(video.default_value, Some(json!("old.mp4")));
+    assert_eq!(video.default_value, None);
+    assert_eq!(video.remote_default, Some(json!("old.mp4")));
     let image = refreshed
         .parameters
         .iter()
@@ -254,13 +272,15 @@ fn refreshing_updates_remote_nodes_and_disables_removed_nodes_without_losing_his
     assert!(image.active);
     assert_eq!(image.description, "新人物说明");
     assert_eq!(image.default_value, Some(json!("custom-person.png")));
+    assert_eq!(image.remote_default, Some(json!("new-person.png")));
     let seed = refreshed
         .parameters
         .iter()
         .find(|parameter| parameter.field_name == "seed")
         .unwrap();
     assert!(seed.active);
-    assert_eq!(seed.default_value, Some(json!(42)));
+    assert_eq!(seed.default_value, None);
+    assert_eq!(seed.remote_default, Some(json!(42)));
     assert_eq!(registry.list_executions(&app.id).unwrap(), vec![history]);
 }
 
@@ -268,13 +288,13 @@ fn refreshing_updates_remote_nodes_and_disables_removed_nodes_without_losing_his
 fn refreshing_reactivates_returning_nodes_with_their_local_name_and_default() {
     let origin = serve_many(vec![
         json!({"code":0,"data":{"nodeInfoList":[
-            {"nodeId":"275","fieldName":"video","fieldType":"IMAGE","fieldValue":"old.mp4","description":"旧视频"}
+            {"nodeId":"275","fieldName":"video","fieldType":"VIDEO","fieldValue":"old.mp4","description":"旧视频"}
         ]}}),
         json!({"code":0,"data":{"nodeInfoList":[
             {"nodeId":"299","fieldName":"image","fieldType":"IMAGE","fieldValue":"person.png","description":"人物"}
         ]}}),
         json!({"code":0,"data":{"nodeInfoList":[
-            {"nodeId":"275","fieldName":"video","fieldType":"IMAGE","fieldValue":"new.mp4","description":"新视频"}
+            {"nodeId":"275","fieldName":"video","fieldType":"VIDEO","fieldValue":"new.mp4","description":"新视频"}
         ]}}),
     ]);
     let client = Client::new_mock(KEY, &origin).unwrap();
@@ -298,5 +318,6 @@ fn refreshing_reactivates_returning_nodes_with_their_local_name_and_default() {
     assert!(video.active);
     assert_eq!(video.name, "source");
     assert_eq!(video.default_value, Some(json!("custom.mp4")));
+    assert_eq!(video.remote_default, Some(json!("new.mp4")));
     assert_eq!(video.description, "新视频");
 }

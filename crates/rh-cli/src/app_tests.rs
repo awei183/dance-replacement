@@ -297,8 +297,10 @@ fn registered_file_overrides_are_uploaded_before_direct_node_overrides() {
         node_id: "275".into(),
         field_name: "video".into(),
         parameter_type: rh_cli::registry::ParameterType::File,
+        media_kind: Some(rh_cli::registry::MediaKind::Video),
         required: true,
-        default_value: Some(json!("old.mp4")),
+        default_value: None,
+        remote_default: Some(json!("old.mp4")),
         description: String::new(),
         allowed_values: vec![],
         active: true,
@@ -306,7 +308,7 @@ fn registered_file_overrides_are_uploaded_before_direct_node_overrides() {
     let mut resolved = vec![rh_cli::registry::ResolvedParameter {
         parameter: parameter.clone(),
         value: json!(temp.path().to_str().unwrap()),
-        overridden: true,
+        source: rh_cli::registry::ParameterValueSource::Override,
     }];
     let mut nodes = vec![json!({
         "nodeId":"275",
@@ -322,16 +324,18 @@ fn registered_file_overrides_are_uploaded_before_direct_node_overrides() {
     .unwrap();
     assert_eq!(nodes[0]["fieldValue"], "uploaded/video.mp4");
 
-    nodes[0]["fieldValue"] = json!("old.mp4");
-    parameter.default_value = Some(json!("old.mp4"));
+    let remote_default = temp.path().to_str().unwrap();
+    nodes[0]["fieldValue"] = json!(remote_default);
+    parameter.default_value = None;
+    parameter.remote_default = Some(json!(remote_default));
     resolved[0].parameter = parameter;
-    resolved[0].value = json!("old.mp4");
-    resolved[0].overridden = false;
+    resolved[0].value = json!(remote_default);
+    resolved[0].source = rh_cli::registry::ParameterValueSource::RemoteDefault;
     apply_registered_parameters(&mut nodes, &resolved, |_| {
         panic!("remote default was uploaded")
     })
     .unwrap();
-    assert_eq!(nodes[0]["fieldValue"], "old.mp4");
+    assert_eq!(nodes[0]["fieldValue"], remote_default);
 }
 
 #[test]
@@ -370,8 +374,10 @@ fn app_run_accepts_json_parameters_video_and_repeated_image_shortcuts() {
             node_id: "1".into(),
             field_name: "prompt".into(),
             parameter_type: rh_cli::registry::ParameterType::String,
+            media_kind: None,
             required: false,
             default_value: None,
+            remote_default: None,
             description: String::new(),
             allowed_values: vec![],
             active: true,
@@ -381,8 +387,10 @@ fn app_run_accepts_json_parameters_video_and_repeated_image_shortcuts() {
             node_id: "275".into(),
             field_name: "video".into(),
             parameter_type: rh_cli::registry::ParameterType::File,
+            media_kind: Some(rh_cli::registry::MediaKind::Video),
             required: false,
             default_value: None,
+            remote_default: None,
             description: String::new(),
             allowed_values: vec![],
             active: true,
@@ -392,8 +400,10 @@ fn app_run_accepts_json_parameters_video_and_repeated_image_shortcuts() {
             node_id: "299".into(),
             field_name: "image".into(),
             parameter_type: rh_cli::registry::ParameterType::File,
+            media_kind: Some(rh_cli::registry::MediaKind::Image),
             required: false,
             default_value: None,
+            remote_default: None,
             description: String::new(),
             allowed_values: vec![],
             active: true,
@@ -403,8 +413,10 @@ fn app_run_accepts_json_parameters_video_and_repeated_image_shortcuts() {
             node_id: "300".into(),
             field_name: "image".into(),
             parameter_type: rh_cli::registry::ParameterType::File,
+            media_kind: Some(rh_cli::registry::MediaKind::Image),
             required: false,
             default_value: None,
+            remote_default: None,
             description: String::new(),
             allowed_values: vec![],
             active: true,
@@ -423,6 +435,31 @@ fn app_run_accepts_json_parameters_video_and_repeated_image_shortcuts() {
             ("image".into(), json!("person-a.png")),
             ("image-300".into(), json!("person-b.png")),
         ]
+    );
+}
+
+#[test]
+fn media_shortcuts_never_fall_back_to_a_different_media_kind() {
+    let mut app = rh_cli::registry::App::new("动作替换", "123456789012");
+    app.parameters.push(rh_cli::registry::AppParameter {
+        name: "source-video".into(),
+        node_id: "275".into(),
+        field_name: "clip".into(),
+        parameter_type: rh_cli::registry::ParameterType::File,
+        media_kind: Some(rh_cli::registry::MediaKind::Video),
+        required: false,
+        default_value: None,
+        remote_default: None,
+        description: String::new(),
+        allowed_values: vec![],
+        active: true,
+    });
+
+    let error = shortcut_overrides(&app, None, &["person.png".into()]).unwrap_err();
+    assert_eq!(error.code, "SHORTCUT_PARAMETER_NOT_FOUND");
+    assert_eq!(
+        shortcut_overrides(&app, Some("dance.mp4"), &[]).unwrap(),
+        [("source-video".into(), json!("dance.mp4"))]
     );
 }
 

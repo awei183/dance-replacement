@@ -102,7 +102,7 @@ rh registry show 动作替换
 rh registry show 动作替换 --json
 ```
 
-`registry show` 可按本地 UUID、应用名称或远程应用 ID 查询，并显示每个节点的 `node_id`、`field_name`、类型、说明和当前值。`rh app run` 可直接使用稳定的本地名称；原有的远程应用 ID、详情 URL 和 API URL 继续兼容。已注册应用还会应用本地默认参数并保存执行历史。
+`registry show` 可按本地 UUID、应用名称或远程应用 ID 查询，并显示每个节点的 `node_id`、`field_name`、类型、媒体种类、说明、应用默认值 `default_value` 和远端当前值 `remote_default`。`rh app run` 可直接使用稳定的本地名称；原有的远程应用 ID、详情 URL 和 API URL 继续兼容。已注册应用还会应用本地默认参数并保存执行历史。
 
 ### 刷新、软删除和并发限制
 
@@ -134,6 +134,9 @@ rh app run 2079168949203304450 --max-concurrency 3
 ```bash
 rh registry set-default 动作替换 --param prompt="dance on a rooftop"
 rh registry set-param 动作替换 mode --required true --choice fast --choice quality
+
+# 清除应用默认值，回退到 RunningHub 节点的远端当前值
+rh registry set-default 动作替换 --param prompt=null
 ```
 
 已注册应用的 `app run` 支持视频/图片快捷参数、重复的通用参数和本次 JSON 参数对象。优先级从高到低为：直接节点/文件选项、快捷参数与 `--param`、`--json-params`、应用默认值、远端当前值。
@@ -146,7 +149,9 @@ rh app run 动作替换 \
   --image ./person.png
 ```
 
-文件快捷参数会在提交前上传；只来自远端定义的默认文件名可原样透传。可用 `registry show` 查看友好参数名及节点映射。
+`--video` 和 `--image` 只匹配导入时标记为对应媒体种类的活动节点，不会回退到其他文件节点；图片数量超过图片节点数量时会直接报错。命令行、JSON、快捷参数和应用默认值中的本地文件会在提交前上传，缺失的本地文件会在提交前报错；只有远端定义的默认文件名会原样透传。
+
+执行历史在 `input_parameters.parameters` 中保留原始值、值来源和本地文件路径及大小，并在 `input_parameters.nodes` 中保留上传后最终提交的节点值。可用 `registry show` 查看友好参数名及节点映射。
 
 ### 全局选项
 

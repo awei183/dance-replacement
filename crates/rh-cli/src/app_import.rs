@@ -8,7 +8,7 @@ use serde_json::Value;
 use crate::{
     Error, Result,
     api::Client,
-    registry::{App, AppParameter, ParameterType, Registry},
+    registry::{App, AppParameter, MediaKind, ParameterType, Registry},
 };
 
 #[cfg(test)]
@@ -188,6 +188,8 @@ fn merge_parameters(
             let current = &existing[*index];
             let mut refreshed = current.clone();
             refreshed.parameter_type = remote_parameter.parameter_type;
+            refreshed.media_kind = remote_parameter.media_kind;
+            refreshed.remote_default = remote_parameter.remote_default.clone();
             refreshed.description = remote_parameter.description.clone();
             refreshed.active = true;
             if refreshed
@@ -195,7 +197,7 @@ fn merge_parameters(
                 .as_ref()
                 .is_some_and(|value| !default_matches_type(&refreshed, value))
             {
-                refreshed.default_value = remote_parameter.default_value.clone();
+                refreshed.default_value = None;
             }
             if !current.active {
                 summary.reactivated += 1;
@@ -265,7 +267,8 @@ fn parameter_from_node(node: &Value) -> Result<AppParameter> {
         .as_str()
         .filter(|value| !value.trim().is_empty())
         .ok_or_else(|| invalid_node("缺少 fieldName", node))?;
-    let parameter_type = parameter_type(node["fieldType"].as_str().unwrap_or_default());
+    let (parameter_type, media_kind) =
+        parameter_metadata(node["fieldType"].as_str().unwrap_or_default());
     let default_value = node
         .get("fieldValue")
         .filter(|value| !value.is_null())
@@ -275,8 +278,10 @@ fn parameter_from_node(node: &Value) -> Result<AppParameter> {
         node_id,
         field_name: field_name.to_owned(),
         parameter_type,
+        media_kind,
         required: false,
-        default_value,
+        default_value: None,
+        remote_default: default_value,
         description: node["description"].as_str().unwrap_or_default().into(),
         allowed_values: Vec::new(),
         active: true,
@@ -307,14 +312,17 @@ fn parameters_from_nodes(nodes: &[Value]) -> Result<Vec<AppParameter>> {
     Ok(parameters)
 }
 
-fn parameter_type(value: &str) -> ParameterType {
+fn parameter_metadata(value: &str) -> (ParameterType, Option<MediaKind>) {
     match value.to_ascii_uppercase().as_str() {
-        "IMAGE" | "VIDEO" | "AUDIO" | "FILE" => ParameterType::File,
-        "INT" | "INTEGER" | "INT64" => ParameterType::Integer,
-        "FLOAT" | "DOUBLE" | "NUMBER" => ParameterType::Float,
-        "BOOL" | "BOOLEAN" => ParameterType::Boolean,
-        "LIST" | "SELECT" | "COMBO" | "ENUM" => ParameterType::Select,
-        _ => ParameterType::String,
+        "IMAGE" => (ParameterType::File, Some(MediaKind::Image)),
+        "VIDEO" => (ParameterType::File, Some(MediaKind::Video)),
+        "AUDIO" => (ParameterType::File, Some(MediaKind::Audio)),
+        "FILE" => (ParameterType::File, Some(MediaKind::File)),
+        "INT" | "INTEGER" | "INT64" => (ParameterType::Integer, None),
+        "FLOAT" | "DOUBLE" | "NUMBER" => (ParameterType::Float, None),
+        "BOOL" | "BOOLEAN" => (ParameterType::Boolean, None),
+        "LIST" | "SELECT" | "COMBO" | "ENUM" => (ParameterType::Select, None),
+        _ => (ParameterType::String, None),
     }
 }
 
@@ -370,6 +378,10 @@ fn app_contains_key(app: &App, key: &str) -> bool {
             .any(|field| field.contains(key))
                 || parameter
                     .default_value
+                    .as_ref()
+                    .is_some_and(|value| value.as_str().is_some_and(|text| text.contains(key)))
+                || parameter
+                    .remote_default
                     .as_ref()
                     .is_some_and(|value| value.as_str().is_some_and(|text| text.contains(key)))
         })

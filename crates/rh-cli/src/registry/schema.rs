@@ -80,6 +80,38 @@ const MIGRATIONS: &[(i64, &str, &str)] = &[
         );
         "#,
     ),
+    (
+        3,
+        "parameter_provenance",
+        r#"
+        ALTER TABLE app_parameters ADD COLUMN remote_default TEXT CHECK (
+            remote_default IS NULL OR json_valid(remote_default)
+        );
+        ALTER TABLE app_parameters ADD COLUMN media_kind TEXT CHECK (
+            media_kind IS NULL OR media_kind IN ('image', 'video', 'audio', 'file')
+        );
+
+        UPDATE app_parameters
+        SET media_kind = CASE
+            WHEN lower(field_name) LIKE '%video%' THEN 'video'
+            WHEN lower(field_name) LIKE '%image%' THEN 'image'
+            WHEN lower(field_name) LIKE '%audio%' THEN 'audio'
+            ELSE 'file'
+        END
+        WHERE parameter_type = 'file';
+
+        UPDATE app_parameters
+        SET remote_default = default_value,
+            default_value = NULL
+        WHERE parameter_type = 'file'
+          AND default_value IS NOT NULL
+          AND json_type(default_value) = 'text'
+          AND instr(json_extract(default_value, '$'), '/') = 0
+          AND instr(json_extract(default_value, '$'), '\') = 0
+          AND instr(json_extract(default_value, '$'), ':') = 0
+          AND substr(json_extract(default_value, '$'), 1, 1) NOT IN ('.', '~');
+        "#,
+    ),
 ];
 
 /// Default SQLite path relative to the current project directory.

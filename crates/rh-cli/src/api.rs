@@ -50,12 +50,21 @@ enum UploadEndpoint {
 }
 
 impl Client {
-    /// Create a client for the production RunningHub origin.
+    /// Create a RunningHub client, honoring the local test origin in debug builds.
     ///
     /// # Errors
     ///
     /// Returns `API_ERROR` when the HTTP client cannot be initialized.
     pub fn new(key: &str, verbose: bool) -> Result<Self> {
+        #[cfg(debug_assertions)]
+        if let Ok(origin) = std::env::var("RH_CLI_TEST_API_ORIGIN")
+            && !origin.trim().is_empty()
+        {
+            if !Url::parse(&origin).is_ok_and(|url| url.host_str() == Some("127.0.0.1")) {
+                return Err(Error::new("API_ERROR", "测试地址必须指向 127.0.0.1。"));
+            }
+            return Self::new_with_origin(key, verbose, &origin);
+        }
         Self::new_with_origin(key, verbose, "https://www.runninghub.cn")
     }
 
@@ -79,9 +88,11 @@ impl Client {
         }
         let builder = || {
             let builder = Http::builder().timeout(Duration::from_secs(60));
-            #[cfg(test)]
-            let builder = builder.no_proxy();
-            builder
+            if cfg!(test) || parsed.host_str() == Some("127.0.0.1") {
+                builder.no_proxy()
+            } else {
+                builder
+            }
         };
         let init_error = |_| Error::new("API_ERROR", "无法初始化 HTTP 客户端。");
         // API requests can also contain credentials in the query or multipart body.
@@ -298,18 +309,30 @@ impl Client {
         }
     }
 
-    /// Download a workflow result from an HTTPS URL without API credentials.
+    /// Download a workflow result without API credentials. Debug mocks may use same-origin loopback HTTP.
     ///
     /// # Errors
     ///
-    /// Returns `DOWNLOAD_FAILED` for non-HTTPS or unsuccessful responses.
+    /// Returns `DOWNLOAD_FAILED` for disallowed URLs or unsuccessful responses.
     pub fn download_workflow_output(&self, raw: &str) -> Result<impl Read> {
-        let url = Url::parse(raw)
-            .ok()
-            .filter(|u| u.scheme() == "https")
-            .ok_or_else(|| Error::new("DOWNLOAD_FAILED", "无效的结果链接"))?;
-        // 结果可能托管在第三方存储，禁止重定向且不携带凭据。
-        self.downloads
+        let invalid = || Error::new("DOWNLOAD_FAILED", "无效的结果链接");
+        let url = Url::parse(raw).map_err(|_| invalid())?;
+        if !url.username().is_empty() || url.password().is_some() {
+            return Err(invalid());
+        }
+        let client = match url.scheme() {
+            "https" => &self.downloads,
+            // 调试用 HTTP 下载只能访问同一个本机服务，禁止重定向。
+            #[cfg(debug_assertions)]
+            "http"
+                if url.host_str() == Some("127.0.0.1")
+                    && url.origin().ascii_serialization() == self.origin =>
+            {
+                &self.http
+            }
+            _ => return Err(invalid()),
+        };
+        client
             .get(url)
             .timeout(Duration::from_secs(600))
             .send()

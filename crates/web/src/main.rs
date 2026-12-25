@@ -223,13 +223,13 @@ async fn add_app(
             "请输入 RunningHub 应用链接",
         ));
     }
-    let client = Client::new(&key, false)
-        .map_err(|error| api_error(StatusCode::BAD_GATEWAY, &error.to_string()))?;
     let registry = state.registry.clone();
     let url = request.url;
     let name = request.name;
     let description = request.description;
     tokio::task::spawn_blocking(move || {
+        let client = Client::new(&key, false)
+            .map_err(|error| api_error(StatusCode::BAD_GATEWAY, &error.to_string()))?;
         let mut registry = registry.lock().expect("注册库锁不应中毒");
         app_import::import_app(
             &mut registry,
@@ -273,9 +273,7 @@ async fn task(
     let Some(key) = state.api_key.clone() else {
         return Ok(Json(record));
     };
-    let client = rh_cli::api::Client::new(&key, false)
-        .map_err(|error| api_error(StatusCode::BAD_GATEWAY, &error.to_string()))?;
-    let response = tokio::task::spawn_blocking(move || client.task_status(&id))
+    let response = tokio::task::spawn_blocking(move || Client::new(&key, false)?.task_status(&id))
         .await
         .map_err(|_| api_error(StatusCode::BAD_GATEWAY, "状态查询线程异常"))?
         .map_err(|error| api_error(StatusCode::BAD_GATEWAY, &error.to_string()))?;

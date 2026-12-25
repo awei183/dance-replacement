@@ -297,7 +297,11 @@ dependencies = [
  "dance-replacement-core",
  "dance-replacement-douyin",
  "dance-replacement-web",
+ "reqwest",
  "rh",
+ "rh-mock",
+ "serde_json",
+ "tempfile",
  "tokio",
 ]
 
@@ -1117,12 +1121,27 @@ dependencies = [
  "base64 0.22.1",
  "clap",
  "reqwest",
+ "rh-mock",
  "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror",
+ "tokio",
  "toml_edit",
+ "uuid",
+]
+
+[[package]]
+name = "rh-mock"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "clap",
+ "rh",
+ "serde",
+ "serde_json",
+ "tokio",
  "uuid",
 ]
 

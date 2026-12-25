@@ -19,3 +19,7 @@ tempfile = "3"
 thiserror = "2"
 toml_edit = "0.22"
 uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+rh-mock = { path = "../rh-mock" }
+tokio = { version = "1", features = ["net", "rt-multi-thread"] }

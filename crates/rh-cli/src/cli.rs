@@ -139,13 +139,6 @@ impl Context {
     }
 
     fn client(&self) -> Result<api::Client> {
-        #[cfg(debug_assertions)]
-        if let Some(origin) = std::env::var("RH_CLI_TEST_API_ORIGIN")
-            .ok()
-            .filter(|origin| !origin.trim().is_empty())
-        {
-            return api::Client::new_with_origin(self.key()?, self.verbose, &origin);
-        }
         api::Client::new(self.key()?, self.verbose)
     }
     fn finish(

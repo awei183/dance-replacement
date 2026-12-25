@@ -122,6 +122,8 @@ cargo run -- rh video --model 3 -p 'a dancer in neon street' --duration 5
 
 ## 开发
 
+本地模拟 RunningHub 时，先运行 `cargo run -p rh-mock`，再在另一个终端执行启动时打印的两行 `export`，然后用 `cargo run -- rh check` 确认 `api_type` 为 `MOCK`。参见 [本地联调、失败模拟和 Web 配置](crates/rh-mock/README.md)。
+
 `crates/cli` 和 `crates/web` 分别提供命令行和浏览器入口。`crates/core` 编排人物替换流程，复用 `crates/rh-cli` 的 RunningHub 客户端。`crates/douyin` 负责下载公开视频。
 
 ```bash

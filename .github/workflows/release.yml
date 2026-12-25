@@ -44,6 +44,7 @@ jobs:
 
       - name: Configure cross-linker for ARM64
         run: |
+          mkdir -p .cargo
           cat >> .cargo/config.toml <<'EOF'
           [target.aarch64-apple-darwin]
           linker = "clang"

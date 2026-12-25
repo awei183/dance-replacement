@@ -17,7 +17,7 @@ jobs:
       matrix:
         include:
           - platform: macos-arm64
-            runner: macos-26-intel
+            runner: macos-15
           - platform: macos-x64
             runner: macos-26-intel
           - platform: windows-x64
@@ -39,29 +39,17 @@ jobs:
           corepack pnpm install --frozen-lockfile
           corepack pnpm build
 
-      - name: Add ARM64 target
-        run: rustup target add aarch64-apple-darwin
-
-      - name: Configure cross-linker for ARM64
-        run: |
-          mkdir -p .cargo
-          cat >> .cargo/config.toml <<'EOF'
-          [target.aarch64-apple-darwin]
-          linker = "clang"
-          rustflags = ["-Clink-arg=--target=aarch64-apple-darwin"]
-          EOF
-
       - name: Build and smoke-test CLI
         shell: bash
         run: |
           rustup toolchain install stable --profile minimal
-          cargo +stable build --locked --release --target aarch64-apple-darwin --bin dance-replacement ./target/aarch64-apple-darwin/release/dance-replacement --help
+          cargo +stable build --locked --release --bin dance-replacement
+          ./target/release/dance-replacement --help
           cp crates/rh-cli/LICENSE LICENSE-rh
 
-      - name: Package macOS (ARM64)
-        if: runner.os == 'macOS' && matrix.platform == 'macos-arm64'
-        run: zip -j dance-replacement-${{ matrix.platform }}.zip \
-          target/aarch64-apple-darwin/release/dance-replacement LICENSE LICENSE-rh
+      - name: Package macOS
+        if: runner.os == 'macOS'
+        run: zip -j dance-replacement-${{ matrix.platform }}.zip target/release/dance-replacement LICENSE LICENSE-rh
 
       - name: Package Windows
         if: runner.os == 'Windows'

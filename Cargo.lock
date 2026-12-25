@@ -292,6 +292,8 @@ dependencies = [
 name = "dance-replacement"
 version = "0.1.0"
 dependencies = [
+ "anstream",
+ "anstyle",
  "dance-replacement-core",
  "dance-replacement-douyin",
  "dance-replacement-web",

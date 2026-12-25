@@ -113,6 +113,10 @@ impl Client {
         Self::new_with_origin(key, false, origin)
     }
 
+    pub fn guard_registry(&self, registry: &mut crate::registry::Registry) {
+        registry.forbid_secret(&self.key);
+    }
+
     fn url(&self, path: &str) -> Result<String> {
         if !path.starts_with('/') {
             return Err(Error::new("API_ERROR", "API 路径必须以 / 开头。"));
@@ -210,6 +214,33 @@ impl Client {
             .filter(|s| !s.trim().is_empty())
             .map(str::to_owned)
             .ok_or_else(|| Error::new("UPLOAD_FAILED", "上传响应缺少文件名"))
+    }
+
+    pub fn submit_app(&self, id: u64, nodes: Vec<Value>) -> Result<String> {
+        let mut body = json!({"apiKey": self.key, "webappId": id});
+        body["nodeInfoList"] = Value::Array(nodes);
+        let response = self.post("/task/openapi/ai-app/run", &body)?;
+        if response["code"] != 0 {
+            let message = response["msg"].as_str().unwrap_or("提交 AI 应用失败。");
+            return Err(self.with_detail("SUBMIT_FAILED", message, response.clone()));
+        }
+        let data = &response["data"];
+        let Some(id) = scalar(&data["taskId"])
+            .filter(|id| !id.trim().is_empty() && id != "0" && !data["taskId"].is_boolean())
+        else {
+            return Err(self.with_detail(
+                "SUBMIT_FAILED",
+                "提交成功但响应中没有 taskId。",
+                response,
+            ));
+        };
+        if let Some(tips) = data["promptTips"]
+            .as_str()
+            .filter(|s| s.contains("node_errors"))
+        {
+            return Err(self.with_detail("NODE_ERRORS", "工作流节点校验失败。", tips.into()));
+        }
+        Ok(id)
     }
 
     /// Submit a RunningHub workflow and return its remote task ID.
@@ -466,7 +497,7 @@ impl Client {
         Ok(response["data"].take())
     }
 
-    fn poll(&self, id: &str) -> Result<Value> {
+    pub fn poll(&self, id: &str) -> Result<Value> {
         let body = json!({"taskId":id});
         let mut failures = 0;
         for elapsed in (5..=1200).step_by(5) {

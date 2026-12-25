@@ -1,4 +1,4 @@
-//! 通过 rh-cli 调用 RunningHub ComfyUI 工作流替换视频人物。
+mod replacement;
 use rh_cli::api::Client;
 use serde_json::{Value, json};
 use std::{
@@ -38,19 +38,37 @@ pub struct RunningHub {
 }
 
 fn result_url<'a>(body: &'a Value, node: Option<&str>) -> Result<&'a str, Error> {
-    let mut videos = body["data"]
+    let mut videos = body
+        .get("results")
+        .unwrap_or(&body["data"])
         .as_array()
         .ok_or(Error::Invalid("任务缺少输出列表"))?
         .iter()
         .filter(|item| {
-            node.is_none_or(|id| item["nodeId"] == id)
-                && item["fileType"].as_str().is_some_and(|t| {
-                    t.eq_ignore_ascii_case("mp4") || t == "video/mp4" || t == "video"
-                })
+            node.is_none_or(|id| {
+                item["nodeId"] == id || item["nodeId"].as_u64().is_some_and(|n| n.to_string() == id)
+            })
+        })
+        .filter_map(|item| {
+            let url = ["url", "outputUrl", "fileUrl"]
+                .iter()
+                .find_map(|key| item[*key].as_str().filter(|s| !s.is_empty()))?;
+            let kind = item["outputType"]
+                .as_str()
+                .or(item["fileType"].as_str())
+                .unwrap_or_default();
+            (matches!(
+                kind.to_ascii_lowercase().as_str(),
+                "video" | "video/mp4" | "mp4"
+            ) || url
+                .split(['?', '#'])
+                .next()?
+                .to_ascii_lowercase()
+                .ends_with(".mp4"))
+            .then_some(url)
         });
     let raw = videos
         .next()
-        .and_then(|v| v["fileUrl"].as_str())
         .ok_or(Error::Invalid("未找到目标 MP4 视频，请核对输出节点"))?;
     if videos.next().is_some() {
         return Err(Error::Invalid(
@@ -96,12 +114,10 @@ impl RunningHub {
             .submit_workflow(workflow.id, workflow.nodes(&video, &image))?)
     }
 
-    /// 只轮询已有任务，不重复提交。超时不会取消云端任务。
-    pub fn fetch(&self, id: &str, node: Option<&str>, output: &Path) -> Result<(), Error> {
-        let body = self.client.workflow_outputs(id)?;
+    fn download_video(&self, body: &Value, node: Option<&str>, output: &Path) -> Result<(), Error> {
         let video = self
             .client
-            .download_workflow_output(result_url(&body, node)?)?;
+            .download_workflow_output(result_url(body, node)?)?;
         save(video, output)
     }
 }

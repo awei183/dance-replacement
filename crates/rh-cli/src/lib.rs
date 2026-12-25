@@ -4,6 +4,7 @@
 pub mod api;
 /// Parsing and synchronization of RunningHub AI application definitions.
 pub mod app_import;
+pub mod app_run;
 /// Local SQLite application registry, parameters, concurrency, and history.
 pub mod registry;
 

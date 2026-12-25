@@ -5,6 +5,8 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+anstream = "1"
+anstyle = "1"
 dance-replacement-core = { path = "../core" }
 dance-replacement-douyin = { path = "../douyin" }
 dance-replacement-web = { path = "../web" }

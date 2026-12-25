@@ -1,11 +1,12 @@
 use std::{
-    path::{Path, PathBuf},
+    path::Path,
     time::{SystemTime, UNIX_EPOCH},
 };
 
 use rh_cli::{
     api::TaskTarget,
     app_import::{parse_definition, parse_webapp_id},
+    app_run::{apply_registered_parameters, expand_home, shortcut_overrides, upsert_node},
 };
 use serde_json::{Value, json};
 
@@ -469,107 +470,6 @@ fn parse_node_arg(arg: &str) -> Result<(&str, &str, &str)> {
     Ok((id, field, value))
 }
 
-fn upsert_node(nodes: &mut Vec<Value>, id: &str, field: &str, value: &str) {
-    let target = nodes.iter_mut().find(|node| {
-        node["fieldName"] == field
-            && match &node["nodeId"] {
-                Value::String(s) => s == id,
-                Value::Number(n) => n.to_string() == id,
-                _ => false,
-            }
-    });
-    if let Some(node) = target {
-        node["fieldValue"] = value.into();
-    } else {
-        nodes.push(json!({"nodeId": id, "fieldName": field, "fieldValue": value}));
-    }
-}
-
-fn apply_registered_parameters(
-    nodes: &mut Vec<Value>,
-    resolved: &[rh_cli::registry::ResolvedParameter],
-    mut upload: impl FnMut(&Path) -> Result<Value>,
-) -> Result<()> {
-    for item in resolved {
-        let mut text = item
-            .value
-            .as_str()
-            .map(str::to_owned)
-            .unwrap_or_else(|| item.value.to_string());
-        if item.parameter.parameter_type == rh_cli::registry::ParameterType::File
-            && item.source != rh_cli::registry::ParameterValueSource::RemoteDefault
-        {
-            let path = expand_home(&text);
-            if !path.is_file() {
-                return Err(Error::new(
-                    "FILE_NOT_FOUND",
-                    format!("文件不存在：{}", path.display()),
-                ));
-            }
-            let data = upload(&path)?;
-            text = data["fileName"]
-                .as_str()
-                .filter(|name| !name.is_empty())
-                .ok_or_else(|| Error::new("UPLOAD_FAILED", "上传成功但响应中没有 fileName。"))?
-                .to_owned();
-        }
-        upsert_node(
-            nodes,
-            &item.parameter.node_id,
-            &item.parameter.field_name,
-            &text,
-        );
-    }
-    Ok(())
-}
-
-fn shortcut_overrides(
-    app: &rh_cli::registry::App,
-    video: Option<&str>,
-    images: &[String],
-) -> Result<Vec<(String, Value)>> {
-    let mut used = std::collections::HashSet::new();
-    let mut values = Vec::new();
-    if let Some(path) = video {
-        let parameter = file_shortcut_parameter(app, rh_cli::registry::MediaKind::Video, &used)
-            .ok_or_else(|| {
-                Error::new("SHORTCUT_PARAMETER_NOT_FOUND", "应用没有可用的视频文件参数")
-            })?;
-        used.insert(parameter.name.clone());
-        values.push((parameter.name.clone(), json!(path)));
-    }
-    for path in images {
-        let parameter = file_shortcut_parameter(app, rh_cli::registry::MediaKind::Image, &used)
-            .ok_or_else(|| {
-                Error::new("SHORTCUT_PARAMETER_NOT_FOUND", "应用没有足够的图片文件参数")
-            })?;
-        used.insert(parameter.name.clone());
-        values.push((parameter.name.clone(), json!(path)));
-    }
-    Ok(values)
-}
-
-fn file_shortcut_parameter<'a>(
-    app: &'a rh_cli::registry::App,
-    kind: rh_cli::registry::MediaKind,
-    used: &std::collections::HashSet<String>,
-) -> Option<&'a rh_cli::registry::AppParameter> {
-    let candidates = app.parameters.iter().filter(|parameter| {
-        parameter.active
-            && parameter.parameter_type == rh_cli::registry::ParameterType::File
-            && parameter.media_kind == Some(kind)
-            && !used.contains(&parameter.name)
-    });
-    let exact_name = kind.as_str();
-    let mut matching = candidates.clone();
-    matching
-        .find(|parameter| {
-            parameter.name.eq_ignore_ascii_case(exact_name)
-                || parameter.field_name.eq_ignore_ascii_case(exact_name)
-        })
-        .or_else(|| candidates.into_iter().next())
-}
-
 fn parameter_snapshot(resolved: &[rh_cli::registry::ResolvedParameter]) -> Result<Vec<Value>> {
     resolved
         .iter()
@@ -603,14 +503,6 @@ fn parameter_snapshot(resolved: &[rh_cli::registry::ResolvedParameter]) -> Resul
             Ok(snapshot)
         })
         .collect()
-}
-
-fn expand_home(value: &str) -> PathBuf {
-    let path = Path::new(value);
-    if let (Ok(rest), Some(home)) = (path.strip_prefix("~"), std::env::home_dir()) {
-        return home.join(rest);
-    }
-    path.to_owned()
 }
 
 fn apply_modifications(

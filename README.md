@@ -137,13 +137,14 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 
 ## 发布
 
-将新标签推送到 GitHub 后，Actions 会构建 macOS（Apple 芯片、Intel）和 Windows x64 的 `dance-replacement`。三个平台都通过 `--help` 检查后，工作流会创建同名 Release 并上传三个 ZIP 包。重跑时会替换同名附件，保留已有发布说明。
+在 Apple 芯片 Mac 上安装 Rust stable、Node.js 22 和 pnpm，核对根目录 `Cargo.toml` 中的版本，在准备发布的提交上执行：
 
 ```bash
-git tag v0.1.0
-git push origin v0.1.0
+node scripts/package.mjs
 ```
 
-标签不限于 `v` 前缀。程序显示的版本来自根目录 `Cargo.toml`，打标签前请确认版本号。
+在 GitHub 手动创建 Release，选择与本机打包相同的提交作为标签目标，上传 `target/packages/dance-replacement-macos-arm64.zip`，然后点击 **Publish release**。
+
+发布后，GitHub Actions 自动构建 macOS Intel 和 Windows x64。两者都通过 `--help` 检查后，工作流将两个 x64 ZIP 上传到同一个 Release。重跑只替换同名 x64 附件，不改动 ARM64 包。仅推送标签或保存草稿不会触发构建。
 
 [MIT](LICENSE)

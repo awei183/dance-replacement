@@ -10,12 +10,18 @@ use toml_edit::{DocumentMut, value};
 
 #[derive(Subcommand)]
 pub(crate) enum Auth {
-    /// 写入本地配置
-    SetKey { key: String },
+    /// 将 RunningHub API Key 保存到本地配置
+    SetKey {
+        /// 要保存的 RunningHub API Key。
+        key: String,
+    },
     /// 查看配置来源及脱敏密钥
     Show,
     /// 设置默认结果目录
-    SetOutputDir { directory: PathBuf },
+    SetOutputDir {
+        /// 保存生成结果的目录。
+        directory: PathBuf,
+    },
 }
 
 pub(crate) struct Context {
@@ -144,7 +150,7 @@ impl Context {
         self.key.as_deref()
     }
     pub fn database_path(&self) -> Result<PathBuf> {
-        rh_cli::registry::configured_database_path(self.database.as_deref())
+        crate::registry::configured_database_path(self.database.as_deref())
     }
     pub fn app_output_root(&self) -> PathBuf {
         if self.output_dir_explicit {

@@ -1,9 +1,9 @@
-use clap::Subcommand;
-use rh_cli::{
+use crate::{
     Result,
     app_import::{self, parse_webapp_id},
     registry::{App, Registry},
 };
+use clap::Subcommand;
 use serde_json::{Value, json};
 
 #[derive(Subcommand)]
@@ -29,42 +29,66 @@ pub(crate) enum RegistryCommand {
         app: String,
     },
     /// 查看应用参数。
-    Params { app: String },
+    Params {
+        /// 本地 UUID、应用名称或 RunningHub 远程应用 ID。
+        app: String,
+    },
     /// 查看应用执行历史。
-    History { app: String },
+    History {
+        /// 本地 UUID、应用名称或 RunningHub 远程应用 ID。
+        app: String,
+    },
     /// 设置应用默认参数，格式为 name=value。
     SetDefault {
+        /// 本地 UUID、应用名称或 RunningHub 远程应用 ID。
         app: String,
+        /// 参数默认值，可重复。使用 name=null 清除默认值。
         #[arg(long = "param", value_name = "NAME=VALUE")]
         param: Vec<String>,
     },
     /// 设置参数是否必填以及 select 参数的允许值。
     SetParam {
+        /// 本地 UUID、应用名称或 RunningHub 远程应用 ID。
         app: String,
+        /// 要配置的参数名称。
         name: String,
+        /// 参数是否必填，取值为 true 或 false。
         #[arg(long, value_parser = clap::value_parser!(bool))]
         required: Option<bool>,
+        /// select 参数的允许值，可重复。
         #[arg(long = "choice", value_name = "VALUE")]
         choice: Vec<String>,
+        /// 清除 select 参数的允许值。
         #[arg(long, conflicts_with = "choice")]
         clear_choices: bool,
     },
     /// 重新读取远端节点定义并更新本地参数。
-    Refresh { app: String },
+    Refresh {
+        /// 本地 UUID、应用名称或 RunningHub 远程应用 ID。
+        app: String,
+    },
     /// 软删除应用；保留参数和执行历史。
-    Delete { app: String },
+    Delete {
+        /// 本地 UUID、应用名称或 RunningHub 远程应用 ID。
+        app: String,
+    },
     /// 恢复已软删除的应用。
-    Restore { app: String },
+    Restore {
+        /// 本地 UUID、应用名称或 RunningHub 远程应用 ID。
+        app: String,
+    },
     /// 设置应用并发任务上限。
     SetConcurrency {
+        /// 本地 UUID、应用名称或 RunningHub 远程应用 ID。
         app: String,
+        /// 允许同时执行的任务数，至少为 1。
         #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
         max_concurrency: u32,
     },
 }
 
 impl RegistryCommand {
-    pub(crate) fn run(self, ctx: &crate::Context, registry: &mut Registry) -> Result<Value> {
+    pub(crate) fn run(self, ctx: &super::Context, registry: &mut Registry) -> Result<Value> {
         match self {
             Self::Path => Ok(json!({"database_path": registry.path()})),
             Self::Import {
@@ -104,7 +128,7 @@ impl RegistryCommand {
             }
             Self::SetDefault { app, param } => {
                 let app = registry.find_app(&app)?;
-                let values = crate::assignment::parse_assignments(&param)?;
+                let values = super::assignment::parse_assignments(&param)?;
                 to_value(&registry.set_defaults(&app.id, &values)?)
             }
             Self::SetParam {
@@ -123,7 +147,7 @@ impl RegistryCommand {
                     Some(
                         choice
                             .iter()
-                            .map(|value| crate::assignment::parse_cli_value(value))
+                            .map(|value| super::assignment::parse_cli_value(value))
                             .collect(),
                     )
                 };
@@ -173,5 +197,5 @@ fn app_summary(app: &App) -> Result<Value> {
 }
 
 fn to_value<T: serde::Serialize>(value: &T) -> Result<Value> {
-    serde_json::to_value(value).map_err(|error| rh_cli::Error::new("JSON_ERROR", error.to_string()))
+    serde_json::to_value(value).map_err(|error| crate::Error::new("JSON_ERROR", error.to_string()))
 }

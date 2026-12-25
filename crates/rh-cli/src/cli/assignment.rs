@@ -1,4 +1,4 @@
-use rh_cli::{Error, Result};
+use crate::{Error, Result};
 use serde_json::Value;
 
 pub(crate) fn parse_assignments(items: &[String]) -> Result<Vec<(String, Value)>> {

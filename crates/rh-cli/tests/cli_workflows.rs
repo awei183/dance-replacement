@@ -12,6 +12,34 @@ use std::{
 const KEY: &str = "cli-e2e-secret-8492";
 const APP_URL: &str = "https://www.runninghub.cn/ai-detail/2079168949203304450";
 
+#[test]
+fn help_lists_commands_and_describes_leaf_options() {
+    for (args, expected) in [
+        (
+            &["--help"][..],
+            &["子命令索引", "list, info, run", "set-concurrency"][..],
+        ),
+        (
+            &["registry", "--help"][..],
+            &["set-param", "set-concurrency"][..],
+        ),
+        (
+            &["registry", "set-param", "--help"][..],
+            &["<APP> <NAME>", "--required", "参数是否必填", "--choice"][..],
+        ),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_rh"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        let help = String::from_utf8(output.stdout).unwrap();
+        for entry in expected {
+            assert!(help.contains(entry), "{args:?} missing {entry:?}: {help}");
+        }
+    }
+}
+
 fn json_reply(value: Value) -> (u16, Vec<u8>) {
     (200, serde_json::to_vec(&value).unwrap())
 }

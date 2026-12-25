@@ -220,10 +220,10 @@ fn only_definitive_errors_release_a_registered_concurrency_slot() {
 fn submitted_response_records_the_task_id_before_waiting_for_results() {
     let workspace = tempfile::tempdir().unwrap();
     let mut registry =
-        rh_cli::registry::Registry::open(workspace.path().join("rh.sqlite3")).unwrap();
-    let app = rh_cli::registry::App::new("动作迁移", "123456789012");
+        crate::registry::Registry::open(workspace.path().join("rh.sqlite3")).unwrap();
+    let app = crate::registry::App::new("动作迁移", "123456789012");
     registry.upsert_app(&app).unwrap();
-    let mut execution = Some(rh_cli::registry::Execution::new(&app.id, json!({})));
+    let mut execution = Some(crate::registry::Execution::new(&app.id, json!({})));
 
     record_submitted_task(
         &mut registry,
@@ -237,7 +237,7 @@ fn submitted_response_records_the_task_id_before_waiting_for_results() {
         .unwrap()
         .unwrap();
     assert_eq!(stored.task_id.as_deref(), Some("42"));
-    assert_eq!(stored.status, rh_cli::registry::ExecutionStatus::Running);
+    assert_eq!(stored.status, crate::registry::ExecutionStatus::Running);
 }
 
 #[test]
@@ -292,12 +292,12 @@ fn file_overrides_literal_and_requires_uploaded_name() {
 #[test]
 fn registered_file_overrides_are_uploaded_before_direct_node_overrides() {
     let temp = tempfile::NamedTempFile::new().unwrap();
-    let mut parameter = rh_cli::registry::AppParameter {
+    let mut parameter = crate::registry::AppParameter {
         name: "video".into(),
         node_id: "275".into(),
         field_name: "video".into(),
-        parameter_type: rh_cli::registry::ParameterType::File,
-        media_kind: Some(rh_cli::registry::MediaKind::Video),
+        parameter_type: crate::registry::ParameterType::File,
+        media_kind: Some(crate::registry::MediaKind::Video),
         required: true,
         default_value: None,
         remote_default: Some(json!("old.mp4")),
@@ -305,10 +305,10 @@ fn registered_file_overrides_are_uploaded_before_direct_node_overrides() {
         allowed_values: vec![],
         active: true,
     };
-    let mut resolved = vec![rh_cli::registry::ResolvedParameter {
+    let mut resolved = vec![crate::registry::ResolvedParameter {
         parameter: parameter.clone(),
         value: json!(temp.path().to_str().unwrap()),
-        source: rh_cli::registry::ParameterValueSource::Override,
+        source: crate::registry::ParameterValueSource::Override,
     }];
     let mut nodes = vec![json!({
         "nodeId":"275",
@@ -330,7 +330,7 @@ fn registered_file_overrides_are_uploaded_before_direct_node_overrides() {
     parameter.remote_default = Some(json!(remote_default));
     resolved[0].parameter = parameter;
     resolved[0].value = json!(remote_default);
-    resolved[0].source = rh_cli::registry::ParameterValueSource::RemoteDefault;
+    resolved[0].source = crate::registry::ParameterValueSource::RemoteDefault;
     apply_registered_parameters(&mut nodes, &resolved, |_| {
         panic!("remote default was uploaded")
     })
@@ -367,13 +367,13 @@ fn app_run_accepts_json_parameters_video_and_repeated_image_shortcuts() {
     assert_eq!(video.as_deref(), Some("dance.mp4"));
     assert_eq!(image, ["person-a.png", "person-b.png"]);
 
-    let mut app = rh_cli::registry::App::new("动作替换", "123456789012");
+    let mut app = crate::registry::App::new("动作替换", "123456789012");
     app.parameters = vec![
-        rh_cli::registry::AppParameter {
+        crate::registry::AppParameter {
             name: "prompt".into(),
             node_id: "1".into(),
             field_name: "prompt".into(),
-            parameter_type: rh_cli::registry::ParameterType::String,
+            parameter_type: crate::registry::ParameterType::String,
             media_kind: None,
             required: false,
             default_value: None,
@@ -382,12 +382,12 @@ fn app_run_accepts_json_parameters_video_and_repeated_image_shortcuts() {
             allowed_values: vec![],
             active: true,
         },
-        rh_cli::registry::AppParameter {
+        crate::registry::AppParameter {
             name: "video".into(),
             node_id: "275".into(),
             field_name: "video".into(),
-            parameter_type: rh_cli::registry::ParameterType::File,
-            media_kind: Some(rh_cli::registry::MediaKind::Video),
+            parameter_type: crate::registry::ParameterType::File,
+            media_kind: Some(crate::registry::MediaKind::Video),
             required: false,
             default_value: None,
             remote_default: None,
@@ -395,12 +395,12 @@ fn app_run_accepts_json_parameters_video_and_repeated_image_shortcuts() {
             allowed_values: vec![],
             active: true,
         },
-        rh_cli::registry::AppParameter {
+        crate::registry::AppParameter {
             name: "image".into(),
             node_id: "299".into(),
             field_name: "image".into(),
-            parameter_type: rh_cli::registry::ParameterType::File,
-            media_kind: Some(rh_cli::registry::MediaKind::Image),
+            parameter_type: crate::registry::ParameterType::File,
+            media_kind: Some(crate::registry::MediaKind::Image),
             required: false,
             default_value: None,
             remote_default: None,
@@ -408,12 +408,12 @@ fn app_run_accepts_json_parameters_video_and_repeated_image_shortcuts() {
             allowed_values: vec![],
             active: true,
         },
-        rh_cli::registry::AppParameter {
+        crate::registry::AppParameter {
             name: "image-300".into(),
             node_id: "300".into(),
             field_name: "image".into(),
-            parameter_type: rh_cli::registry::ParameterType::File,
-            media_kind: Some(rh_cli::registry::MediaKind::Image),
+            parameter_type: crate::registry::ParameterType::File,
+            media_kind: Some(crate::registry::MediaKind::Image),
             required: false,
             default_value: None,
             remote_default: None,
@@ -440,13 +440,13 @@ fn app_run_accepts_json_parameters_video_and_repeated_image_shortcuts() {
 
 #[test]
 fn media_shortcuts_never_fall_back_to_a_different_media_kind() {
-    let mut app = rh_cli::registry::App::new("动作替换", "123456789012");
-    app.parameters.push(rh_cli::registry::AppParameter {
+    let mut app = crate::registry::App::new("动作替换", "123456789012");
+    app.parameters.push(crate::registry::AppParameter {
         name: "source-video".into(),
         node_id: "275".into(),
         field_name: "clip".into(),
-        parameter_type: rh_cli::registry::ParameterType::File,
-        media_kind: Some(rh_cli::registry::MediaKind::Video),
+        parameter_type: crate::registry::ParameterType::File,
+        media_kind: Some(crate::registry::MediaKind::Video),
         required: false,
         default_value: None,
         remote_default: None,
@@ -467,10 +467,10 @@ fn media_shortcuts_never_fall_back_to_a_different_media_kind() {
 fn failed_history_write_is_returned_without_hiding_the_original_error() {
     let workspace = tempfile::tempdir().unwrap();
     let database = workspace.path().join("rh.sqlite3");
-    let mut registry = rh_cli::registry::Registry::open(&database).unwrap();
-    let app = rh_cli::registry::App::new("动作替换", "123456789012");
+    let mut registry = crate::registry::Registry::open(&database).unwrap();
+    let app = crate::registry::App::new("动作替换", "123456789012");
     registry.upsert_app(&app).unwrap();
-    let mut execution = rh_cli::registry::Execution::new(&app.id, json!({}));
+    let mut execution = crate::registry::Execution::new(&app.id, json!({}));
     registry.reserve_execution(&execution, None).unwrap();
     let connection = rusqlite::Connection::open(&database).unwrap();
     connection
@@ -555,26 +555,25 @@ fn submit_checks_task_id_before_node_errors() {
 #[test]
 fn per_run_json_parameters_and_cli_assignments_parse_into_override_layers() {
     assert_eq!(
-        crate::assignment::parse_json_object(r#"{"prompt":"from-json","steps":12}"#).unwrap(),
+        assignment::parse_json_object(r#"{"prompt":"from-json","steps":12}"#).unwrap(),
         [
             ("prompt".to_owned(), json!("from-json")),
             ("steps".to_owned(), json!(12)),
         ]
     );
     assert_eq!(
-        crate::assignment::parse_assignments(&["prompt=from-cli".into(), "ratio=0.5".into()])
-            .unwrap(),
+        assignment::parse_assignments(&["prompt=from-cli".into(), "ratio=0.5".into()]).unwrap(),
         [
             ("prompt".to_owned(), json!("from-cli")),
             ("ratio".to_owned(), json!(0.5)),
         ]
     );
     assert_eq!(
-        crate::assignment::parse_json_object("[]").unwrap_err().code,
+        assignment::parse_json_object("[]").unwrap_err().code,
         "INVALID_PARAM"
     );
     assert_eq!(
-        crate::assignment::parse_assignments(&["missing-separator".into()])
+        assignment::parse_assignments(&["missing-separator".into()])
             .unwrap_err()
             .code,
         "INVALID_PARAM"

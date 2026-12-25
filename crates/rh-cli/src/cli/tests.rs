@@ -1,6 +1,6 @@
 use super::*;
+use crate::registry::{App, Execution, ExecutionStatus};
 use clap::CommandFactory;
-use rh_cli::registry::{App, Execution, ExecutionStatus};
 use std::io::{self, Write};
 
 struct ClosedPipe;

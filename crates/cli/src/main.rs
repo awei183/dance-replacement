@@ -28,6 +28,7 @@ fn help() -> String {
   {ACCENT}douyin{ACCENT:#} <分享链接> [输出.mp4]                   下载抖音视频
   {ACCENT}replace{ACCENT:#} <应用ID> <原视频> <人物图> <输出.mp4>  上传素材并运行应用（可能计费）
   {ACCENT}fetch{ACCENT:#} <任务ID> <输出.mp4>                      下载已有任务结果，不重复提交
+  {ACCENT}rh{ACCENT:#} <子命令> [参数]                             管理 RunningHub 应用、模型和任务
 
   replace 首参必须是已注册应用的 registry UUID 或数字 remote_id，应用轮询最长 20 分钟。
   douyin 默认保存到 downloads/douyin/<UUID>/
@@ -45,7 +46,9 @@ fn help() -> String {
   RUNNINGHUB_OUTPUT_NODE      视频输出节点，可选
 
 {TITLE}示例{TITLE:#}
-  dance-replacement {ACCENT}replace{ACCENT:#} 2079168949203304450 dance.mp4 person.png result.mp4",
+  dance-replacement {ACCENT}replace{ACCENT:#} 2079168949203304450 dance.mp4 person.png result.mp4
+  dance-replacement {ACCENT}rh{ACCENT:#} --help
+  dance-replacement {ACCENT}rh{ACCENT:#} app run --help",
         env!("CARGO_PKG_VERSION")
     )
 }
@@ -141,6 +144,10 @@ async fn wait_for_web(address: &str) -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
+    let mut args = env::args_os().skip(1).peekable();
+    if args.next_if(|arg| arg == "rh").is_some() {
+        return rh_cli::cli::run("dance-replacement rh", args);
+    }
     match run(&env::args().skip(1).collect::<Vec<_>>()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {

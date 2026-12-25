@@ -3,14 +3,15 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use rh_cli::{
+use crate::{
     api::TaskTarget,
     app_import::{parse_definition, parse_webapp_id},
     app_run::{apply_registered_parameters, expand_home, shortcut_overrides, upsert_node},
 };
 use serde_json::{Value, json};
 
-use crate::{Context, Error, Result, api::Client};
+use super::{Context, assignment};
+use crate::{Error, Result, api::Client};
 
 #[cfg(test)]
 #[path = "app_tests.rs"]
@@ -41,7 +42,7 @@ pub(crate) enum App {
     },
     /// 运行 AI 应用。
     Run {
-        /// webappId 或 AI 应用 URL。
+        /// 已注册应用的名称或 UUID、RunningHub 应用 ID 或应用 URL。
         webapp: String,
         /// 设置节点：nodeId:fieldName=value，可重复。
         #[arg(long)]
@@ -84,7 +85,7 @@ impl App {
     pub(crate) fn run(
         self,
         ctx: &Context,
-        registry: &mut rh_cli::registry::Registry,
+        registry: &mut crate::registry::Registry,
     ) -> Result<Value> {
         match self {
             Self::List {
@@ -151,7 +152,7 @@ struct RunOptions {
 
 fn run_app(
     ctx: &Context,
-    registry: &mut rh_cli::registry::Registry,
+    registry: &mut crate::registry::Registry,
     options: RunOptions,
 ) -> Result<Value> {
     let key = ctx.key()?;
@@ -163,7 +164,7 @@ fn run_app(
     let prepared = prepare_run_nodes(&client, key, &id, &registered, &options)?;
     let body = submit_body(key, numeric_id, prepared.nodes, &options.instance_type);
     let mut execution = registered.as_ref().map(|app| {
-        rh_cli::registry::Execution::new(
+        crate::registry::Execution::new(
             &app.id,
             json!({
                 "parameters": prepared.parameters,
@@ -204,9 +205,9 @@ struct PreparedRun {
 }
 
 fn resolve_run_target(
-    registry: &rh_cli::registry::Registry,
+    registry: &crate::registry::Registry,
     selector: &str,
-) -> Result<(Option<rh_cli::registry::App>, String, u64)> {
+) -> Result<(Option<crate::registry::App>, String, u64)> {
     let (registered, remote_selector) = registered_app_for_run(registry, selector)?;
     let id = parse_webapp_id(&remote_selector)?.to_owned();
     let numeric_id = id.parse::<u64>().map_err(|_| invalid_id(selector))?;
@@ -221,17 +222,17 @@ fn prepare_run_nodes(
     client: &Client,
     key: &str,
     id: &str,
-    registered: &Option<rh_cli::registry::App>,
+    registered: &Option<crate::registry::App>,
     options: &RunOptions,
 ) -> Result<PreparedRun> {
     let mut nodes = get_nodes(client, key, id)?;
     let mut parameters = Vec::new();
     if let Some(app) = registered {
         let mut values = match options.json_params.as_deref() {
-            Some(raw) => crate::assignment::parse_json_object(raw)?,
+            Some(raw) => assignment::parse_json_object(raw)?,
             None => Vec::new(),
         };
-        values.extend(crate::assignment::parse_assignments(&options.param)?);
+        values.extend(assignment::parse_assignments(&options.param)?);
         values.extend(shortcut_overrides(
             app,
             options.video.as_deref(),
@@ -257,10 +258,10 @@ fn prepare_run_nodes(
 }
 
 fn submit_async_run(
-    registry: &mut rh_cli::registry::Registry,
+    registry: &mut crate::registry::Registry,
     client: &Client,
     body: &Value,
-    execution: Option<rh_cli::registry::Execution>,
+    execution: Option<crate::registry::Execution>,
 ) -> Result<Value> {
     let mut execution = execution;
     let task_id = match client.submit_async("/task/openapi/ai-app/run", body) {
@@ -276,10 +277,10 @@ fn submit_async_run(
 
 fn submit_sync_run(
     ctx: &Context,
-    registry: &mut rh_cli::registry::Registry,
+    registry: &mut crate::registry::Registry,
     client: &Client,
     body: &Value,
-    execution: Option<rh_cli::registry::Execution>,
+    execution: Option<crate::registry::Execution>,
     output: Option<&str>,
     app_name: &str,
 ) -> Result<Value> {
@@ -304,9 +305,9 @@ fn submit_sync_run(
 }
 
 fn registered_app_for_run(
-    registry: &rh_cli::registry::Registry,
+    registry: &crate::registry::Registry,
     selector: &str,
-) -> Result<(Option<rh_cli::registry::App>, String)> {
+) -> Result<(Option<crate::registry::App>, String)> {
     match registry.find_app(selector) {
         Ok(app) => {
             let remote = app.remote_id.clone();
@@ -326,8 +327,8 @@ fn now_ms() -> i64 {
 }
 
 fn mark_execution_failed(
-    registry: &mut rh_cli::registry::Registry,
-    execution: &mut rh_cli::registry::Execution,
+    registry: &mut crate::registry::Registry,
+    execution: &mut crate::registry::Execution,
     error: &Error,
 ) -> Result<()> {
     execution.mark_failed(error.message.clone(), now_ms());
@@ -335,8 +336,8 @@ fn mark_execution_failed(
 }
 
 fn mark_execution_failed_if_definitive(
-    registry: &mut rh_cli::registry::Registry,
-    execution: &mut Option<rh_cli::registry::Execution>,
+    registry: &mut crate::registry::Registry,
+    execution: &mut Option<crate::registry::Execution>,
     error: &Error,
 ) -> Result<()> {
     if execution_error_is_definitive(error)
@@ -348,8 +349,8 @@ fn mark_execution_failed_if_definitive(
 }
 
 fn fail_run(
-    registry: &mut rh_cli::registry::Registry,
-    execution: &mut Option<rh_cli::registry::Execution>,
+    registry: &mut crate::registry::Registry,
+    execution: &mut Option<crate::registry::Execution>,
     error: Error,
 ) -> Error {
     match mark_execution_failed_if_definitive(registry, execution, &error) {
@@ -375,11 +376,11 @@ fn execution_error_is_definitive(error: &Error) -> bool {
 }
 
 fn record_submitted_task(
-    registry: &mut rh_cli::registry::Registry,
-    execution: &mut Option<rh_cli::registry::Execution>,
+    registry: &mut crate::registry::Registry,
+    execution: &mut Option<crate::registry::Execution>,
     response: &Value,
 ) -> Result<()> {
-    let task_id = rh_cli::api::task_id_from_response(response);
+    let task_id = crate::api::task_id_from_response(response);
     let (Some(record), Some(task_id)) = (execution.as_mut(), task_id) else {
         return Ok(());
     };
@@ -470,7 +471,7 @@ fn parse_node_arg(arg: &str) -> Result<(&str, &str, &str)> {
     Ok((id, field, value))
 }
 
-fn parameter_snapshot(resolved: &[rh_cli::registry::ResolvedParameter]) -> Result<Vec<Value>> {
+fn parameter_snapshot(resolved: &[crate::registry::ResolvedParameter]) -> Result<Vec<Value>> {
     resolved
         .iter()
         .map(|item| {
@@ -484,8 +485,8 @@ fn parameter_snapshot(resolved: &[rh_cli::registry::ResolvedParameter]) -> Resul
             if let Some(kind) = item.parameter.media_kind {
                 snapshot["media_kind"] = json!(kind);
             }
-            if item.parameter.parameter_type == rh_cli::registry::ParameterType::File
-                && item.source != rh_cli::registry::ParameterValueSource::RemoteDefault
+            if item.parameter.parameter_type == crate::registry::ParameterType::File
+                && item.source != crate::registry::ParameterValueSource::RemoteDefault
             {
                 let raw_path = item.value.as_str().ok_or_else(|| {
                     Error::new(

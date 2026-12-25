@@ -1,9 +1,10 @@
-//! Port of HM-RunningHub/RH_CLI at 0ed2b31 (Apache-2.0). ../LICENSE and
-//! ../capabilities.json (src/rh_cli/catalog/data/) are unchanged upstream blobs.
+//! Port of HM-RunningHub/RH_CLI at 0ed2b31 (Apache-2.0). ../../LICENSE and
+//! ../../capabilities.json (src/rh_cli/catalog/data/) are unchanged upstream blobs.
 use clap::{Args, Subcommand};
 use serde_json::{Value, json};
 
-use crate::{Context, Error, Result, api::TaskTarget};
+use super::Context;
+use crate::{Error, Result, api::TaskTarget};
 
 #[path = "model_menu.rs"]
 mod menu;
@@ -17,17 +18,24 @@ mod tests;
 pub(crate) enum Model {
     /// 列出端点，可按输出类型和任务过滤。
     List {
+        /// 按输出类型过滤，例如 image、video 或 audio。
         #[arg(long = "type")]
         output_type: Option<String>,
+        /// 按任务类型过滤，例如 image-to-video。
         #[arg(long)]
         task: Option<String>,
     },
     /// 查看端点定义和参数。
-    Info { endpoint: String },
+    Info {
+        /// 端点名称，可用 rh model list 查询。
+        endpoint: String,
+    },
     /// 指定端点，或按任务选择排名最佳的端点。
     Run {
+        /// 直接指定端点名称。
         #[arg(short, long)]
         endpoint: Option<String>,
+        /// 未指定端点时，按任务类型选择排名最高的端点。
         #[arg(short, long)]
         task: Option<String>,
         #[command(flatten)]
@@ -37,10 +45,13 @@ pub(crate) enum Model {
 
 #[derive(Debug, Default, Args)]
 pub(crate) struct Input {
+    /// 生成提示词。
     #[arg(short, long)]
     prompt: Option<String>,
+    /// 输入视频的本地路径或 URL。
     #[arg(long)]
     video: Option<String>,
+    /// 输入音频的本地路径或 URL。
     #[arg(long)]
     audio: Option<String>,
     #[command(flatten)]
@@ -61,7 +72,7 @@ struct Options {
 }
 
 fn catalog() -> Result<Value> {
-    serde_json::from_str(include_str!("../capabilities.json"))
+    serde_json::from_str(include_str!("../../capabilities.json"))
         .map_err(|e| Error::new("CATALOG_NOT_FOUND", format!("无法解析端点目录：{e}")))
 }
 

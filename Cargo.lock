@@ -297,6 +297,7 @@ dependencies = [
  "dance-replacement-core",
  "dance-replacement-douyin",
  "dance-replacement-web",
+ "rh",
  "tokio",
 ]
 

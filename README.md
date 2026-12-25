@@ -7,8 +7,8 @@
 `replace <应用ID> <原视频> <人物图> <输出.mp4>` 的首参必须是本地 registry 中的应用 UUID 或纯数字 `remote_id`，不接受应用名称或 URL。先导入支持视频和图片输入、输出 MP4 的应用，再检查节点。将示例编号换成实际应用 ID：
 
 ```bash
-cargo run -p rh-cli -- registry import https://www.runninghub.cn/ai-detail/2079168949203304450
-cargo run -p rh-cli -- registry show 2079168949203304450
+cargo run -p rh -- registry import https://www.runninghub.cn/ai-detail/2079168949203304450
+cargo run -p rh -- registry show 2079168949203304450
 ```
 
 注册库默认为当前目录下的 `.rh/rh.sqlite3`。跨目录运行时，将 `RH_DATABASE_PATH` 设为同一数据库的绝对路径。`replace` 从注册库读取应用配置，不需要 Web 的工作流 ID 和输入节点。
@@ -64,35 +64,35 @@ cargo run -q -- fetch '任务ID' result.mp4
 
 ## RunningHub Rust CLI
 
-工作区还包含 `rh` 命令和可复用的 Rust 客户端库。它们基于 [HM-RunningHub/RH_CLI](https://github.com/HM-RunningHub/RH_CLI) 重写，上游基准版本为 `0ed2b31`，遵循 [Apache-2.0](crates/rh-cli/LICENSE)。人物替换核心包通过该客户端完成工作流输入上传、任务提交、轮询和结果下载；`rh` 命令则覆盖账户检查、密钥配置、356 个标准模型端点、图片和视频快捷模型，以及 AI 应用列表/节点查询/运行。完整命令和库接口说明见 [rh-cli README](crates/rh-cli/README.md)。
+工作区还包含 `rh` 命令和可复用的 Rust 客户端库。它们基于 [HM-RunningHub/RH_CLI](https://github.com/HM-RunningHub/RH_CLI) 重写，上游基准版本为 `0ed2b31`，遵循 [Apache-2.0](crates/rh-cli/LICENSE)。人物替换核心包通过该客户端完成工作流输入上传、任务提交、轮询和结果下载；`rh` 命令则覆盖账户检查、密钥配置、356 个标准模型端点、图片和视频快捷模型，以及 AI 应用列表/节点查询/运行。完整命令和库接口说明见 [rh README](crates/rh-cli/README.md)。
 
 密钥可通过参数、环境变量或本地配置提供，优先级依次为 `--api-key`、`RUNNINGHUB_API_KEY`、`~/.config/rh/config.toml`（Windows 使用 `%APPDATA%\rh\config.toml`），最后兼容读取 OpenClaw 配置。配置文件由 CLI 以仅当前用户可读写的权限创建。未指定输出目录时，结果默认写入启动命令的当前目录下的 `./rh-output`。
 
 ```bash
 # 一次编译后运行 rh 子命令
-cargo run -p rh-cli -- auth set-key YOUR_RUNNINGHUB_API_KEY
-cargo run -p rh-cli -- registry path
-cargo run -p rh-cli -- check
-cargo run -p rh-cli -- model list --type video
-cargo run -p rh-cli -- model run -e rhart-image-n-pro/text-to-image -p "a cute dog"
-cargo run -p rh-cli -- image --model 1 -p "a cute dog"
-cargo run -p rh-cli -- video --model 3 -p "a dancer in neon street" --duration 5
-cargo run -p rh-cli -- app list --sort HOTTEST
-cargo run -p rh-cli -- app info https://www.runninghub.cn/ai-detail/应用ID
-cargo run -p rh-cli -- app run 应用ID --node "52:prompt=a dancer" --file "39:image=./person.png"
+cargo run -p rh -- auth set-key YOUR_RUNNINGHUB_API_KEY
+cargo run -p rh -- registry path
+cargo run -p rh -- check
+cargo run -p rh -- model list --type video
+cargo run -p rh -- model run -e rhart-image-n-pro/text-to-image -p "a cute dog"
+cargo run -p rh -- image --model 1 -p "a cute dog"
+cargo run -p rh -- video --model 3 -p "a dancer in neon street" --duration 5
+cargo run -p rh -- app list --sort HOTTEST
+cargo run -p rh -- app info https://www.runninghub.cn/ai-detail/应用ID
+cargo run -p rh -- app run 应用ID --node "52:prompt=a dancer" --file "39:image=./person.png"
 
 # 供脚本或 CI 读取 JSON
-cargo run -p rh-cli -- --json model list --type image
-cargo run -p rh-cli -- registry import https://www.runninghub.cn/ai-detail/应用ID
-cargo run -p rh-cli -- registry list
-cargo run -p rh-cli -- registry show 应用ID
+cargo run -p rh -- --json model list --type image
+cargo run -p rh -- registry import https://www.runninghub.cn/ai-detail/应用ID
+cargo run -p rh -- registry list
+cargo run -p rh -- registry show 应用ID
 ```
 
 也可安装独立可执行文件：`cargo install --path crates/rh-cli`。标准模型生成和应用运行会调用 RunningHub 服务，可能产生费用；`check`、列表和详情查询用于验证密钥及浏览能力。HTTP 行为、轮询、下载和错误处理的测试均使用本地 mock，不需要真实密钥或线上任务。
 
 ## 开发
 
-`crates/cli` 提供人物替换命令，`crates/core` 编排 RunningHub 人物替换工作流并复用 `rh-cli` 客户端库，`crates/douyin` 负责公开视频下载，`crates/rh-cli` 同时提供 `rh` 命令和 RunningHub Rust 客户端库。
+`crates/cli` 提供人物替换命令，`crates/core` 编排 RunningHub 人物替换工作流并复用 `rh` 客户端库，`crates/douyin` 负责公开视频下载，`crates/rh-cli` 同时提供 `rh` 命令和 RunningHub Rust 客户端库。
 
 ```bash
 cargo test --workspace

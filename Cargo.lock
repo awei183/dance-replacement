@@ -304,7 +304,7 @@ dependencies = [
 name = "dance-replacement-core"
 version = "0.1.0"
 dependencies = [
- "rh-cli",
+ "rh",
  "serde_json",
  "tempfile",
  "thiserror",
@@ -328,7 +328,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "dance-replacement-core",
- "rh-cli",
+ "rh",
  "serde",
  "serde_json",
  "tokio",
@@ -1110,7 +1110,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "rh-cli"
+name = "rh"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",

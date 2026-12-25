@@ -1,6 +1,6 @@
 # RH CLI
 
-`rh-cli` 提供 RunningHub Rust 命令行工具和可复用客户端库。命令行可配置密钥、选择模型、提交任务、轮询状态、下载结果，并为脚本提供 JSON 输出；客户端库供工作区内的其他包复用上传、任务提交、轮询和下载逻辑。它支持标准模型 API、图片/视频快捷命令和社区 AI 应用。
+`rh` 提供 RunningHub Rust 命令行工具和可复用客户端库。命令行可配置密钥、选择模型、提交任务、轮询状态、下载结果，并为脚本提供 JSON 输出；客户端库供工作区内的其他包复用上传、任务提交、轮询和下载逻辑。它支持标准模型 API、图片/视频快捷命令和社区 AI 应用。
 
 本包依据 [HM-RunningHub/RH_CLI](https://github.com/HM-RunningHub/RH_CLI) 的命令与功能设计实现，模型目录和许可证来自上游基准版本 `0ed2b31`。许可证为 [Apache-2.0](LICENSE)。
 
@@ -27,7 +27,7 @@ rh --help
 开发时可直接用 Cargo 运行：
 
 ```bash
-cargo run -p rh-cli -- --help
+cargo run -p rh -- --help
 ```
 
 ## 快速开始
@@ -342,7 +342,7 @@ CLI 会在错误详情中脱敏 API Key。为了避免密钥出现在 Shell 历�
 
 ## Rust 客户端库
 
-Cargo 包 `rh-cli` 同时生成名为 `rh_cli` 的 Rust 库。工作区内的 `dance-replacement-core` 使用该库处理 RunningHub 请求；工作流节点映射、输出视频筛选和 MP4 文件校验由核心包负责。
+Cargo 包 `rh` 同时生成名为 `rh_cli` 的 Rust 库。工作区内的 `dance-replacement-core` 使用该库处理 RunningHub 请求；工作流节点映射、输出视频筛选和 MP4 文件校验由核心包负责。
 
 `rh_cli::api::Client` 提供以下工作流操作：
 
@@ -378,8 +378,8 @@ Rust 版沿用上游命令分组和 API 工作流，但终端输出使用纯文�
 从仓库根目录运行包内离线测试和静态检查：
 
 ```bash
-cargo test -p rh-cli
-cargo clippy -p rh-cli --all-targets --all-features --locked -- -D warnings
+cargo test -p rh
+cargo clippy -p rh --all-targets --all-features --locked -- -D warnings
 ```
 
 测试使用本地模拟 HTTP 服务，不需要 API Key，也不会提交线上任务。

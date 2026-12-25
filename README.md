@@ -135,4 +135,15 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 ```
 
+## 发布
+
+将新标签推送到 GitHub 后，Actions 会构建 macOS（Apple 芯片、Intel）和 Windows x64 的 `dance-replacement`。三个平台都通过 `--help` 检查后，工作流会创建同名 Release 并上传三个 ZIP 包。重跑时会替换同名附件，保留已有发布说明。
+
+```bash
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+标签不限于 `v` 前缀。程序显示的版本来自根目录 `Cargo.toml`，打标签前请确认版本号。
+
 [MIT](LICENSE)

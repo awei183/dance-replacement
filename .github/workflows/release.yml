@@ -1,0 +1,86 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.event.created
+    name: Build ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-arm64
+            runner: macos-26
+          - platform: macos-x64
+            runner: macos-26-intel
+          - platform: windows-x64
+            runner: windows-latest
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+
+      - name: Build embedded web assets
+        working-directory: crates/web/frontend
+        shell: bash
+        run: |
+          corepack pnpm install --frozen-lockfile
+          corepack pnpm build
+
+      - name: Build and smoke-test CLI
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal
+          cargo +stable build --locked --release --bin dance-replacement
+          ./target/release/dance-replacement --help
+          cp crates/rh-cli/LICENSE LICENSE-rh
+
+      - name: Package macOS
+        if: runner.os == 'macOS'
+        run: zip -j dance-replacement-${{ matrix.platform }}.zip target/release/dance-replacement LICENSE LICENSE-rh
+
+      - name: Package Windows
+        if: runner.os == 'Windows'
+        run: Compress-Archive -Path target/release/dance-replacement.exe, LICENSE, LICENSE-rh -DestinationPath dance-replacement-${{ matrix.platform }}.zip
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dance-replacement-${{ matrix.platform }}
+          path: dance-replacement-${{ matrix.platform }}.zip
+          if-no-files-found: error
+          compression-level: 0
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: dance-replacement-*
+          merge-multiple: true
+          path: dist
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" > /dev/null; then
+            gh release upload "$GITHUB_REF_NAME" dist/*.zip --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/*.zip --verify-tag --generate-notes
+          fi

@@ -1,10 +1,12 @@
 use anstream::{eprintln, println};
 use anstyle::{AnsiColor, Style};
 use dance_replacement_core::RunningHub;
+use rh_cli::registry::{Registry, configured_database_path};
 use std::{
     env,
     error::Error,
-    path::Path,
+    io::{self, IsTerminal, Write},
+    path::{Path, PathBuf},
     process::{Command, ExitCode},
 };
 use tokio::{
@@ -26,6 +28,7 @@ fn help() -> String {
 {TITLE}命令{TITLE:#}
   {ACCENT}web{ACCENT:#}                                            启动工作流控制台并打开浏览器
   {ACCENT}douyin{ACCENT:#} <分享链接> [输出.mp4]                   下载抖音视频
+  {ACCENT}dance{ACCENT:#} <分享链接> <人物图> [应用ID] [输出.mp4]  下载并完成舞蹈替换
   {ACCENT}replace{ACCENT:#} <应用ID> <原视频> <人物图> <输出.mp4>  上传素材并运行应用（可能计费）
   {ACCENT}fetch{ACCENT:#} <任务ID> <输出.mp4>                      下载已有任务结果，不重复提交
   {ACCENT}rh{ACCENT:#} <子命令> [参数]                             管理 RunningHub 应用、模型和任务
@@ -46,6 +49,7 @@ fn help() -> String {
   RUNNINGHUB_OUTPUT_NODE      视频输出节点，可选
 
 {TITLE}示例{TITLE:#}
+  dance-replacement {ACCENT}dance{ACCENT:#} 'https://v.douyin.com/分享码/' person.png
   dance-replacement {ACCENT}replace{ACCENT:#} 2079168949203304450 dance.mp4 person.png result.mp4
   dance-replacement {ACCENT}rh{ACCENT:#} --help
   dance-replacement {ACCENT}rh{ACCENT:#} app run --help",
@@ -58,6 +62,109 @@ fn required(name: &str) -> Result<String, String> {
         .ok()
         .filter(|v| !v.trim().is_empty())
         .ok_or_else(|| format!("请设置 {name}"))
+}
+
+fn validate_output(path: &Path) -> Result<(), Box<dyn Error>> {
+    if path.try_exists()?
+        || !path
+            .parent()
+            .is_some_and(|p| p.as_os_str().is_empty() || p.is_dir())
+    {
+        return Err("输出文件已存在或目录无效".into());
+    }
+    Ok(())
+}
+
+fn parse_app_selection(raw: &str, count: usize) -> Result<usize, String> {
+    let index = raw
+        .trim()
+        .parse::<usize>()
+        .map_err(|_| "请输入列表中的数字".to_owned())?;
+    if !(1..=count).contains(&index) {
+        return Err(format!("请选择 1 到 {count} 之间的数字"));
+    }
+    Ok(index - 1)
+}
+
+fn select_app(selector: Option<&str>) -> Result<String, Box<dyn Error>> {
+    let registry = Registry::open(configured_database_path(None)?)?;
+    if let Some(selector) = selector {
+        let app = registry.find_app(selector)?;
+        if !app.active {
+            return Err(format!("应用已停用：{}", app.name).into());
+        }
+        return Ok(app.id);
+    }
+
+    let apps = registry
+        .list_apps()?
+        .into_iter()
+        .filter(|app| app.active)
+        .collect::<Vec<_>>();
+    if apps.is_empty() {
+        return Err(
+            "没有已注册的可用应用，请先运行 `dance-replacement rh registry import <应用ID>`".into(),
+        );
+    }
+    if apps.len() == 1 {
+        let app = &apps[0];
+        eprintln!(
+            "{ACCENT}已选择应用{ACCENT:#}：{} ({})",
+            app.name, app.remote_id
+        );
+        return Ok(app.id.clone());
+    }
+    if !io::stdin().is_terminal() {
+        return Err("存在多个可用应用，请在交互终端中选择，或显式传入应用 ID".into());
+    }
+
+    eprintln!("{ACCENT}请选择舞蹈替换应用{ACCENT:#}");
+    for (index, app) in apps.iter().enumerate() {
+        let description = if app.description.is_empty() {
+            "无描述"
+        } else {
+            &app.description
+        };
+        eprintln!(
+            "  {}. {} ({}) - {description}",
+            index + 1,
+            app.name,
+            app.remote_id
+        );
+    }
+    eprint!("输入序号：");
+    io::stderr().flush()?;
+    let mut answer = String::new();
+    io::stdin().read_line(&mut answer)?;
+    let index = parse_app_selection(&answer, apps.len())
+        .map_err(|error| format!("应用选择无效：{error}"))?;
+    Ok(apps[index].id.clone())
+}
+
+fn run_dance(
+    link: &str,
+    image: &str,
+    app_selector: Option<&str>,
+    output: Option<&str>,
+) -> Result<(), Box<dyn Error>> {
+    eprintln!("{ACCENT}正在下载抖音原视频{ACCENT:#}...");
+    let video = dance_replacement_douyin::download(link, None)?;
+    println!("{SUCCESS}原视频已保存{SUCCESS:#}：{}", video.display());
+
+    let app_id = select_app(app_selector)?;
+    let output = output
+        .map(PathBuf::from)
+        .unwrap_or_else(|| video.with_file_name("result.mp4"));
+    validate_output(&output)?;
+    let video = video.to_str().ok_or("下载视频路径不是有效的 UTF-8 路径")?;
+    let hub = RunningHub::new(required("RUNNINGHUB_API_KEY")?)?;
+    eprintln!("{ACCENT}正在提交舞蹈替换任务{ACCENT:#}...");
+    let task = hub.submit_app(&app_id, video, image)?;
+    eprintln!("{ACCENT}RunningHub 任务 ID{ACCENT:#}：{task}");
+    let node = env::var("RUNNINGHUB_OUTPUT_NODE").ok();
+    hub.fetch(&task, node.as_deref(), &output)?;
+    println!("{SUCCESS}舞蹈替换完成{SUCCESS:#}：{}", output.display());
+    Ok(())
 }
 
 fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
@@ -107,6 +214,15 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
             println!("{SUCCESS}已保存{SUCCESS:#}：{}", path.display());
             return Ok(());
         }
+        [cmd, link, image] if cmd == "dance" => {
+            return run_dance(link, image, None, None);
+        }
+        [cmd, link, image, app] if cmd == "dance" => {
+            return run_dance(link, image, Some(app), None);
+        }
+        [cmd, link, image, app, output] if cmd == "dance" => {
+            return run_dance(link, image, Some(app), Some(output));
+        }
         [cmd, id, video, image, output] if cmd == "replace" => {
             (Task::Submit(id, video, image), output)
         }
@@ -114,13 +230,7 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
         _ => return Err(format!("命令或参数不正确\n\n{}", help()).into()),
     };
     let path = Path::new(output);
-    if path.try_exists()?
-        || !path
-            .parent()
-            .is_some_and(|p| p.as_os_str().is_empty() || p.is_dir())
-    {
-        return Err("输出文件已存在或目录无效".into());
-    }
+    validate_output(path)?;
     let hub = RunningHub::new(required("RUNNINGHUB_API_KEY")?)?;
     let task = match input {
         Task::Submit(id, video, image) => hub.submit_app(id, video, image)?,
@@ -154,5 +264,18 @@ fn main() -> ExitCode {
             eprintln!("{ERROR}错误{ERROR:#}：{err}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_app_selection;
+
+    #[test]
+    fn parses_one_based_app_selection() {
+        assert_eq!(parse_app_selection(" 2 ", 3).unwrap(), 1);
+        assert!(parse_app_selection("0", 3).is_err());
+        assert!(parse_app_selection("4", 3).is_err());
+        assert!(parse_app_selection("first", 3).is_err());
     }
 }

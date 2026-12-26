@@ -67,6 +67,20 @@ cargo run -- douyin 'https://v.douyin.com/分享码/'
 
 下载器依次尝试 `4k`、`2k`、`1080p` 和页面原始档位。实际分辨率取决于上传源和抖音提供的版本。
 
+## 一键完成下载和舞蹈替换：`dance`
+
+如果已经导入一个或多个 RunningHub AI 应用，可以用 `dance` 串起下载、选择应用、提交替换和下载成片。省略应用 ID 时，命令会列出已注册且启用的应用让你选择；省略输出路径时，结果保存为本次下载目录中的 `result.mp4`。
+
+```bash
+# 交互选择已注册的应用
+cargo run -- dance 'https://v.douyin.com/分享码/' person.png
+
+# 直接指定应用 ID 和输出路径
+cargo run -- dance 'https://v.douyin.com/分享码/' person.png "$APP_ID" result.mp4
+```
+
+这条命令会先把抖音原视频保存到 `downloads/douyin/<UUID>/video.mp4`，再使用注册库中的应用提交任务。它仍然可能产生 RunningHub 费用，任务 ID 会在终端打印。
+
 <a id="web准备工作流"></a>
 
 ## 在浏览器中替换人物：`web`

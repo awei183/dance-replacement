@@ -65,6 +65,19 @@ fn douyin_rejects_non_douyin_input_locally() {
     assert!(!mock.dir.path().join("out.mp4").exists());
 }
 
+#[test]
+fn dance_rejects_non_douyin_input_before_selecting_an_app() {
+    let mock = Mock::new(false);
+    let output = mock
+        .configure(dance())
+        .args(["dance", "invalid", "image.png"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("请提供抖音视频链接"));
+    assert!(!mock.dir.path().join("downloads").exists());
+}
+
 #[cfg(unix)]
 #[test]
 fn web_imports_an_app_submits_a_workflow_and_fetches_its_output() {

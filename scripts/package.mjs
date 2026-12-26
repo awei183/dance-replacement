@@ -20,9 +20,6 @@ function run(command, args, cwd) {
   execFileSync(command, args, { cwd, stdio: 'inherit' })
 }
 
-for (const args of [['install', '--frozen-lockfile'], ['build']]) {
-  run(windows ? 'cmd.exe' : 'pnpm', windows ? ['/d', '/c', 'pnpm', ...args] : args, 'crates/web/frontend')
-}
 run('cargo', ['build', '--locked', '--release', '--bin', 'dance-replacement', '--target-dir', 'target'])
 const executable = resolve('target/release', binary)
 run(executable, ['--help'])

@@ -25,17 +25,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 22
-
-      - name: Build embedded web assets
-        working-directory: crates/web/frontend
-        shell: bash
-        run: |
-          corepack pnpm install --frozen-lockfile
-          corepack pnpm build
-
       - name: Build and smoke-test CLI
         shell: bash
         run: |

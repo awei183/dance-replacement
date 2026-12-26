@@ -269,7 +269,7 @@ rh app run 1877265245566922800 \
 
 `--node "nodeId:fieldName=value"` 用于设置节点字段；`--file "nodeId:fieldName=/path/to/file"` 会先上传本地文件，再将 RunningHub 返回的文件名写入节点。两个选项都可重复。应用运行会获取节点信息、应用修改、上传文件、提交任务、轮询并下载结果。实例类型默认为 `default`，也可设为 `plus`。
 
-已注册应用不指定 `--output` 时，结果默认保存到 `.rh/outputs/<应用名>/<任务 ID>/`。`--output` 指定文件或目录时覆盖该默认布局；异步任务提交后可用 `rh task status <任务 ID>` 查询、用 `rh task fetch <任务 ID>` 下载，`task fetch` 会从注册库恢复应用名称并沿用同一输出布局。
+已注册应用不指定 `--output` 时，结果默认保存到 `rh-output/<应用名>/<任务 ID>/`。`--output` 指定文件或目录时覆盖该默认布局；异步任务提交后可用 `rh task status <任务 ID>` 查询、用 `rh task fetch <任务 ID>` 下载，`task fetch` 会从注册库恢复应用名称并沿用同一输出布局。
 
 ## JSON 和输出
 

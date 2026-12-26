@@ -67,6 +67,19 @@ cargo run -- douyin 'https://v.douyin.com/分享码/'
 
 下载器依次尝试 `4k`、`2k`、`1080p` 和页面原始档位。实际分辨率取决于上传源和抖音提供的版本。
 
+## 管理已下载视频：`download`
+
+默认下载记录保存在 `downloads/douyin`，可以通过 `DANCE_REPLACEMENT_DOWNLOAD_DIR` 修改目录。自动下载产生的目录 UUID 和抖音作品 ID 都可以作为视频 ID。
+
+```bash
+cargo run -- download list
+cargo run -- download list --json
+cargo run -- download show 7722606386525244722
+cargo run -- download show 1d939e5b-05b2-47bc-9845-fd711f52173d --json
+```
+
+`download list` 会列出目录 ID、抖音作品 ID、文件大小和视频路径。`download show` 会显示视频路径、文件大小以及 `meta.json` 中保存的完整抖音作品信息。
+
 ## 一键完成下载和舞蹈替换：`dance`
 
 如果已经导入一个或多个 RunningHub AI 应用，可以用 `dance` 串起下载、选择应用、提交替换和下载成片。省略应用 ID 时，命令会列出已注册且启用的应用让你选择；省略输出路径时，结果保存为本次下载目录中的 `result.mp4`。
@@ -80,21 +93,6 @@ cargo run -- dance 'https://v.douyin.com/分享码/' person.png "$APP_ID" result
 ```
 
 这条命令会先把抖音原视频保存到 `downloads/douyin/<UUID>/video.mp4`，再使用注册库中的应用提交任务。它仍然可能产生 RunningHub 费用，任务 ID 会在终端打印。
-
-<a id="web准备工作流"></a>
-
-## 在浏览器中替换人物：`web`
-
-Web 控制台使用 RunningHub 工作流。准备好 API 密钥后，在 RunningHub 工作台验证人物替换工作流（如 SCAIL-2 或 Wan2.2-Animate），确认它接收原视频和参考图并输出 MP4。替换模式、时长、帧率和音频选项由工作流控制。
-
-```bash
-export RUNNINGHUB_WORKFLOW_ID='工作流ID'
-export RUNNINGHUB_VIDEO_NODE='视频输入节点ID'
-export RUNNINGHUB_IMAGE_NODE='图片输入节点ID'
-cargo run -- web
-```
-
-命令会调用 `open` 打开浏览器。默认监听 `127.0.0.1:8787`，可通过 `DANCE_REPLACEMENT_WEB_ADDR` 修改。
 
 ## RunningHub Rust CLI — `rh`
 
@@ -134,11 +132,41 @@ cargo run -- rh video --model 3 -p 'a dancer in neon street' --duration 5
 
 也可以用 `cargo run -p rh --` 运行独立入口，或执行 `cargo install --path crates/rh-cli` 安装 `rh`。密钥优先级、应用参数、执行历史和 JSON 输出详见 [RH CLI 文档](crates/rh-cli/README.md)。
 
+## 统一配置：`config`
+
+配置文件优先读取当前工作目录的 `.dance-replacement.toml`，再读取家目录的 `dance-replacement/config.toml`。命令行选项和环境变量优先于配置文件。API Key 没有默认值，其余配置都有默认值。
+
+```bash
+cargo run -- config set api_key '你的 RunningHub API Key'
+cargo run -- config set output_dir ./rh-output
+cargo run -- config set download_dir ./downloads/douyin
+cargo run -- config show
+cargo run -- config get database_path
+cargo run -- config doctor
+```
+
+`config set` 默认写入当前工作目录配置。加 `--global` 写入家目录配置。`config show` 会显示配置来源并脱敏 API Key，`config get api_key --raw` 才会输出完整密钥。`config doctor` 会检查 API Key、路径和人物参考图，并在关键配置缺失时给出下一步命令。
+
+支持的配置项包括 `api_key`、`output_dir`、`database_path`、`download_dir`、`output_node` 和 `person_image`。默认值分别是 `rh-output`、`.rh/rh.sqlite3`、`downloads/douyin`、空输出节点和内置人物图。
+
+## 默认人物参考图：`model`
+
+程序内置了默认人物参考图。`dance` 省略人物图参数时会使用它。也可以指定自己的图片，或把内置图片导出到指定路径。
+
+```bash
+cargo run -- model show
+cargo run -- model set ./person.png
+cargo run -- model get ./model.jpeg
+cargo run -- dance 'https://v.douyin.com/分享码/'
+```
+
+`model set` 会把当前图片路径写入工作目录配置。`model get` 不带输出路径时显示当前图片路径，带输出路径时复制图片。内置图片会随 CLI 二进制打包。
+
 ## 开发
 
-本地模拟 RunningHub 时，先运行 `cargo run -p rh-mock`，再在另一个终端执行启动时打印的两行 `export`，然后用 `cargo run -- rh check` 确认 `api_type` 为 `MOCK`。参见 [本地联调、失败模拟和 Web 配置](crates/rh-mock/README.md)。
+本地模拟 RunningHub 时，先运行 `cargo run -p rh-mock`，再在另一个终端执行启动时打印的两行 `export`，然后用 `cargo run -- rh check` 确认 `api_type` 为 `MOCK`。参见[本地联调文档](crates/rh-mock/README.md)。
 
-`crates/cli` 和 `crates/web` 分别提供命令行和浏览器入口。`crates/core` 编排人物替换流程，复用 `crates/rh-cli` 的 RunningHub 客户端。`crates/douyin` 负责下载公开视频。
+`crates/cli` 提供命令行入口。`crates/core` 编排人物替换流程，复用 `crates/rh-cli` 的 RunningHub 客户端。`crates/douyin` 负责下载公开视频。
 
 ```bash
 cargo run -- --help
@@ -151,7 +179,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 
 ## 发布
 
-在 Apple 芯片 Mac 上安装 Rust stable、Node.js 22 和 pnpm，核对根目录 `Cargo.toml` 中的版本，在准备发布的提交上执行：
+在 Apple 芯片 Mac 上安装 Rust stable，核对根目录 `Cargo.toml` 中的版本，在准备发布的提交上执行：
 
 ```bash
 node scripts/package.mjs

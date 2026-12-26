@@ -1,11 +1,14 @@
 use std::{
-    env, fs,
+    fs,
     path::{Path, PathBuf},
 };
 
 use rusqlite::{Connection, TransactionBehavior, params};
 
-use crate::{Error, Result};
+use crate::{
+    Error, Result,
+    config::{ConfigOverrides, ConfigStore},
+};
 
 const MIGRATIONS: &[(i64, &str, &str)] = &[
     (
@@ -114,9 +117,6 @@ const MIGRATIONS: &[(i64, &str, &str)] = &[
     ),
 ];
 
-/// Default SQLite path relative to the current project directory.
-pub const DEFAULT_DATABASE_PATH: &str = ".rh/rh.sqlite3";
-
 /// Environment variable that overrides the local registry path.
 pub const DATABASE_PATH_ENV: &str = "RH_DATABASE_PATH";
 
@@ -149,30 +149,13 @@ pub(super) fn open(path: &Path) -> Result<Connection> {
 /// Returns an I/O error when the current directory cannot be read or the
 /// resolved absolute path is invalid.
 pub fn configured_database_path(explicit: Option<&Path>) -> Result<PathBuf> {
-    resolve_database_path(
-        explicit,
-        env::var_os(DATABASE_PATH_ENV)
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-            .as_deref(),
-        &env::current_dir()?,
-    )
-}
-
-fn resolve_database_path(
-    explicit: Option<&Path>,
-    environment: Option<&Path>,
-    current_dir: &Path,
-) -> Result<PathBuf> {
-    let configured = explicit
-        .or(environment)
-        .unwrap_or_else(|| Path::new(DEFAULT_DATABASE_PATH));
-    let path = if configured.is_absolute() {
-        configured.to_owned()
-    } else {
-        current_dir.join(configured)
-    };
-    Ok(std::path::absolute(path)?)
+    if let Some(path) = explicit {
+        return Ok(std::path::absolute(path)?);
+    }
+    let store = ConfigStore::load()?;
+    Ok(std::path::absolute(
+        store.resolve(ConfigOverrides::default()).database_path,
+    )?)
 }
 
 fn migrate(connection: &mut Connection) -> Result<()> {

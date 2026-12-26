@@ -154,7 +154,10 @@ fn auth_set_key_show_set_output_dir_and_check() {
     let config = run(&["auth", "show"]);
     assert_eq!(config["key_source"], "config");
     assert_eq!(config["key_prefix"], "loca****");
-    assert_eq!(config["output_dir"], "generated");
+    assert!(
+        Path::new(config["output_dir"].as_str().unwrap())
+            .ends_with(mock.dir.path().join("dance-replacement/generated"))
+    );
     let account = run(&["check"]);
     assert_eq!(account["api_type"], "MOCK");
     assert_eq!(account["status"], "ready");

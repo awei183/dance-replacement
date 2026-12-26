@@ -310,13 +310,19 @@ pub fn run(bin_name: &str, args: impl IntoIterator<Item = OsString>) -> ExitCode
             return ExitCode::from(error.exit_code() as u8);
         }
     };
-    let ctx = Context::load(
+    let ctx = match Context::load(
         cli.api_key,
         cli.output_dir,
         cli.database,
         cli.json,
         cli.verbose,
-    );
+    ) {
+        Ok(ctx) => ctx,
+        Err(error) => {
+            eprintln!("{}", error.message);
+            return ExitCode::FAILURE;
+        }
+    };
     match ctx.execute(cli.command) {
         Ok(value) => match display(&value, ctx.json, io::stdout().lock()) {
             Ok(()) => ExitCode::SUCCESS,

@@ -8,7 +8,7 @@
 cargo test --workspace --locked --test rh_mock
 ```
 
-测试自动启动本地服务，使用随机端口、临时配置和独立数据库。独立 `rh` 和 `dance-replacement rh` 共用[命令用例](tests/commands/mod.rs)，覆盖全部 26 个可执行命令、各级帮助、并发限制和失败记录。另有 `replace`、`fetch`、Unix 下的无界面 Web 联调、`douyin` 无效链接校验，以及 `rh-mock` 的启动选项测试。
+测试自动启动本地服务，使用随机端口、临时配置和独立数据库。独立 `rh` 和 `dance-replacement rh` 共用[命令用例](tests/commands/mod.rs)，覆盖 RunningHub 命令、各级帮助、并发限制和失败记录。另有 `replace`、`fetch`、`douyin` 无效链接校验，以及 `rh-mock` 的启动选项测试。
 
 使用默认的调试构建运行上述测试。`cargo test --workspace --locked` 还会运行底层接口测试和工作区其他测试。
 
@@ -48,15 +48,6 @@ cargo run -- rh app run "$APP_ID" --async
 # 将下方 ID 替换为提交结果中的 task_id
 cargo run -- rh task status '任务ID'
 cargo run -- rh task fetch '任务ID'
-```
-
-## Web 联调
-
-在终端二继续运行以下命令。使用 `crates/rh-mock/fixtures/` 中的 MP4 和 PNG 即可测试上传。输出节点为 `1`。
-
-```bash
-export RUNNINGHUB_WORKFLOW_ID=demo RUNNINGHUB_VIDEO_NODE=275 RUNNINGHUB_IMAGE_NODE=39
-cargo run -- web
 ```
 
 ## 模拟行为

@@ -1,16 +1,14 @@
-use crate::{Error, Result};
+use crate::{
+    Error, Result,
+    config::{ConfigOverrides, ConfigScope, ConfigStore},
+};
 use clap::Subcommand;
 use serde_json::{Value, json};
-use std::{
-    env, fs,
-    io::Write,
-    path::{Path, PathBuf},
-};
-use toml_edit::{DocumentMut, value};
+use std::path::PathBuf;
 
 #[derive(Subcommand)]
 pub(crate) enum Auth {
-    /// 将 RunningHub API Key 保存到本地配置
+    /// 将 RunningHub API Key 保存到家目录配置
     SetKey {
         /// 要保存的 RunningHub API Key。
         key: String,
@@ -28,67 +26,9 @@ pub(crate) struct Context {
     pub json: bool,
     pub verbose: bool,
     pub output_dir: PathBuf,
-    output_dir_explicit: bool,
-    database: Option<PathBuf>,
-    path: PathBuf,
+    database: PathBuf,
     key: Option<String>,
     source: &'static str,
-}
-
-fn valid(key: &str) -> Option<String> {
-    match key.trim() {
-        "" | "your_api_key_here" | "<your_api_key>" | "YOUR_API_KEY" | "RUNNINGHUB_API_KEY" => None,
-        s => Some(s.into()),
-    }
-}
-
-fn home() -> PathBuf {
-    env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."))
-}
-fn expand(p: &Path) -> PathBuf {
-    p.strip_prefix("~")
-        .map_or_else(|_| p.to_owned(), |rest| home().join(rest))
-}
-fn legacy() -> Option<String> {
-    legacy_from_path(&home().join(".openclaw/openclaw.json"))
-}
-
-fn legacy_from_path(path: &Path) -> Option<String> {
-    let data: Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
-    let item = &data["skills"]["entries"]["runninghub"];
-    [&item["apiKey"], &item["env"]["RUNNINGHUB_API_KEY"]]
-        .into_iter()
-        .find_map(|s| valid(s.as_str()?))
-}
-
-fn resolve_key(
-    cli: Option<String>,
-    env: Option<String>,
-    config: Option<String>,
-    legacy: Option<String>,
-) -> (Option<String>, &'static str) {
-    [
-        (cli, "cli"),
-        (env, "env"),
-        (config, "config"),
-        (legacy, "openclaw"),
-    ]
-    .into_iter()
-    .find_map(|(candidate, source)| Some((Some(valid(&candidate?)?), source)))
-    .unwrap_or((None, "none"))
-}
-
-fn resolve_output_dir(
-    explicit: Option<PathBuf>,
-    env: Option<PathBuf>,
-    configured: Option<PathBuf>,
-) -> PathBuf {
-    explicit
-        .or(env)
-        .or(configured)
-        .unwrap_or_else(|| PathBuf::from("rh-output"))
 }
 
 impl Context {
@@ -98,144 +38,128 @@ impl Context {
         database: Option<PathBuf>,
         json: bool,
         verbose: bool,
-    ) -> Self {
-        let (var, default) = if cfg!(windows) {
-            ("APPDATA", "AppData/Roaming")
-        } else {
-            ("XDG_CONFIG_HOME", ".config")
-        };
-        let path = env::var_os(var)
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home().join(default))
-            .join("rh/config.toml");
-        let doc = fs::read_to_string(&path)
-            .ok()
-            .and_then(|s| s.parse::<DocumentMut>().ok())
-            .unwrap_or_default();
-        let get = |k: &str| doc.get(k)?.as_str().filter(|s| !s.trim().is_empty());
-        let (key, source) = resolve_key(
-            cli,
-            env::var("RUNNINGHUB_API_KEY").ok(),
-            get("api_key").map(str::to_owned),
-            legacy(),
-        );
-        let environment_output = env::var_os("RH_OUTPUT_DIR")
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from);
-        let configured_output = get("output_dir").map(PathBuf::from);
-        let output_dir_explicit =
-            dir.is_some() || environment_output.is_some() || configured_output.is_some();
-        let output_dir = resolve_output_dir(dir, environment_output, configured_output);
-        Self {
+    ) -> Result<Self> {
+        let store = ConfigStore::load()?;
+        let resolved = store.resolve(ConfigOverrides {
+            api_key: cli,
+            output_dir: dir,
+            database_path: database,
+        });
+        Ok(Self {
             json,
             verbose,
-            output_dir: expand(&output_dir),
-            output_dir_explicit,
-            database,
-            path,
-            key,
-            source,
-        }
+            output_dir: resolved.output_dir,
+            database: resolved.database_path,
+            key: resolved.api_key,
+            source: resolved.api_key_source,
+        })
     }
+
     pub fn key(&self) -> Result<&str> {
         self.key.as_deref().ok_or_else(|| {
             Error::new(
                 "NO_API_KEY",
-                "请设置 RUNNINGHUB_API_KEY 或执行 rh auth set-key",
+                "缺少 API Key，请运行 `dance-replacement config set api_key <你的API Key>`",
             )
         })
     }
+
     pub fn optional_key(&self) -> Option<&str> {
         self.key.as_deref()
     }
+
     pub fn database_path(&self) -> Result<PathBuf> {
-        crate::registry::configured_database_path(self.database.as_deref())
+        Ok(self.database.clone())
     }
+
     pub fn app_output_root(&self) -> PathBuf {
-        if self.output_dir_explicit {
-            self.output_dir.clone()
-        } else {
-            env::current_dir()
-                .unwrap_or_else(|_| PathBuf::from("."))
-                .join(".rh/outputs")
-        }
+        self.output_dir.clone()
     }
+
     fn prefix(&self) -> Option<String> {
-        self.key.as_ref().map(|s| {
-            if s.chars().count() > 4 {
-                format!("{}****", s.chars().take(4).collect::<String>())
+        self.key.as_ref().map(|key| {
+            if key.chars().count() > 4 {
+                format!("{}****", key.chars().take(4).collect::<String>())
             } else {
-                "****".into()
+                "****".to_owned()
             }
         })
     }
-    pub fn redact(&self, v: &mut Value) {
-        let Some(key) = &self.key else { return };
-        match v {
-            Value::String(s) => *s = s.replace(key, "****"),
-            Value::Array(a) => a.iter_mut().for_each(|v| self.redact(v)),
-            Value::Object(m) => m.values_mut().for_each(|v| self.redact(v)),
-            _ => (),
+
+    pub fn redact(&self, value: &mut Value) {
+        let Some(key) = &self.key else {
+            return;
+        };
+        match value {
+            Value::String(text) => *text = text.replace(key, "****"),
+            Value::Array(values) => values.iter_mut().for_each(|item| self.redact(item)),
+            Value::Object(values) => values.values_mut().for_each(|item| self.redact(item)),
+            _ => {}
         }
     }
-    pub fn auth(&self, cmd: Auth) -> Result<Value> {
-        let (name, data) = match cmd {
+
+    pub fn auth(&self, command: Auth) -> Result<Value> {
+        let store = ConfigStore::load()?;
+        match command {
             Auth::Show => {
-                return Ok(
-                    json!({"key_source":self.source,"key_prefix":self.prefix(),"config_path":self.path,"output_dir":self.output_dir}),
-                );
+                let mut value = store.show(ConfigOverrides {
+                    api_key: self.key.clone(),
+                    output_dir: Some(self.output_dir.clone()),
+                    database_path: Some(self.database.clone()),
+                });
+                value["key_source"] = json!(if self.source == "home" {
+                    "config"
+                } else {
+                    self.source
+                });
+                value["key_prefix"] = json!(self.prefix());
+                value["output_dir"] = json!(self.output_dir);
+                Ok(value)
             }
-            Auth::SetKey { key } => (
-                "api_key",
-                valid(&key).ok_or_else(|| Error::new("INVALID_PARAM", "请输入有效密钥"))?,
-            ),
+            Auth::SetKey { key } => {
+                let path = store.set("api_key", &key, ConfigScope::Home)?;
+                Ok(json!({"status":"saved","config_path":path}))
+            }
             Auth::SetOutputDir { directory } => {
-                ("output_dir", expand(&directory).display().to_string())
+                let path = store.set(
+                    "output_dir",
+                    &directory.display().to_string(),
+                    ConfigScope::Home,
+                )?;
+                Ok(json!({"status":"saved","config_path":path}))
             }
-        };
-        let mut doc = if self.path.try_exists()? {
-            fs::read_to_string(&self.path)?
-                .parse::<DocumentMut>()
-                .map_err(|_| Error::new("INVALID_CONFIG", "配置文件格式错误，未覆盖"))?
-        } else {
-            DocumentMut::new()
-        };
-        doc[name] = value(data);
-        let dir = self
-            .path
-            .parent()
-            .ok_or_else(|| Error::new("INVALID_CONFIG", "配置路径无效"))?;
-        fs::create_dir_all(dir)?;
-        let mut file = tempfile::NamedTempFile::new_in(dir)?;
-        file.write_all(doc.to_string().as_bytes())?;
-        file.persist(&self.path).map_err(|e| e.error)?;
-        Ok(json!({"status":"saved","config_path":self.path}))
+        }
     }
+
     pub fn check(&self) -> Result<Value> {
         let Ok(key) = self.key() else {
-            return Ok(
-                json!({"status":"no_key","key_source":"none","message":"No API key configured"}),
-            );
+            return Ok(json!({
+                "status":"no_key",
+                "key_source":self.source,
+                "message":"缺少 API Key，请运行 dance-replacement config doctor"
+            }));
         };
         let response = self
             .client()?
             .post("/uc/openapi/accountStatus", &json!({"apikey":key}));
         let body = match response {
-            Ok(v) if v["code"] == 0 => v,
-            Err(e) if e.code != "AUTH_FAILED" => return Err(e),
+            Ok(value) if value["code"] == 0 => value,
+            Err(error) if error.code != "AUTH_FAILED" => return Err(error),
             _ => {
-                return Ok(
-                    json!({"status":"invalid_key","key_source":self.source,"key_prefix":self.prefix(),"message":"密钥验证失败"}),
-                );
+                return Ok(json!({
+                    "status":"invalid_key",
+                    "key_source":self.source,
+                    "key_prefix":self.prefix(),
+                    "message":"密钥验证失败"
+                }));
             }
         };
         let data = &body["data"];
-        let field = |k: &str, default: &str| {
-            if data[k].is_null() {
+        let field = |key: &str, default: &str| {
+            if data[key].is_null() {
                 Value::from(default)
             } else {
-                data[k].clone()
+                data[key].clone()
             }
         };
         let amount = field("remainMoney", "0");
@@ -248,9 +172,16 @@ impl Context {
         } else {
             "no_balance"
         };
-        Ok(
-            json!({"status":status,"key_prefix":self.prefix(),"key_source":self.source,"balance":balance,"currency":field("currency","CNY"),"coins":field("remainCoins","0"),"running_tasks":field("currentTaskCounts","0"),"api_type":field("apiType","")}),
-        )
+        Ok(json!({
+            "status":status,
+            "key_prefix":self.prefix(),
+            "key_source":self.source,
+            "balance":balance,
+            "currency":field("currency","CNY"),
+            "coins":field("remainCoins","0"),
+            "running_tasks":field("currentTaskCounts","0"),
+            "api_type":field("apiType","")
+        }))
     }
 }
 

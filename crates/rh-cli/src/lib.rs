@@ -7,6 +7,8 @@ pub mod app_import;
 pub mod app_run;
 /// Shared RunningHub command-line entry point.
 pub mod cli;
+/// Shared configuration for the CLI and application integrations.
+pub mod config;
 /// Local SQLite application registry, parameters, concurrency, and history.
 pub mod registry;
 

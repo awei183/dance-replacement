@@ -225,7 +225,7 @@ fn cli_imports_configures_runs_and_records_a_registered_app_synchronously() {
 
     let output = workspace
         .path()
-        .join(".rh/outputs/动作替换/task-sync-1/app_result.mp4");
+        .join("rh-output/动作替换/task-sync-1/app_result.mp4");
     assert_eq!(result["files"], json!([output.canonicalize().unwrap()]));
     assert_eq!(fs::read(&output).unwrap(), b"rendered-video");
     assert_eq!(result["cost"], "0.5");
@@ -344,7 +344,7 @@ fn cli_submits_an_app_asynchronously_and_fetches_it_into_the_registered_layout()
     ));
     let output = workspace
         .path()
-        .join(".rh/outputs/动作替换/task-async-1/app_result.mp4");
+        .join("rh-output/动作替换/task-async-1/app_result.mp4");
     assert_eq!(fetched["files"], json!([output.canonicalize().unwrap()]));
     assert_eq!(fs::read(&output).unwrap(), b"async-video");
 

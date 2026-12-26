@@ -397,21 +397,39 @@ fn save(mut source: impl Read, path: &Path) -> Result<(), Error> {
     Ok(())
 }
 
+#[cfg(test)]
 fn default_output() -> (PathBuf, PathBuf) {
-    let directory = PathBuf::from("downloads")
-        .join("douyin")
-        .join(Uuid::new_v4().to_string());
+    let directory = download_root().join(Uuid::new_v4().to_string());
     (directory.join("video.mp4"), directory.join("meta.json"))
+}
+
+/// 返回下载记录的根目录，可通过 `DANCE_REPLACEMENT_DOWNLOAD_DIR` 覆盖。
+pub fn download_root() -> PathBuf {
+    std::env::var_os("DANCE_REPLACEMENT_DOWNLOAD_DIR")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("downloads/douyin"))
 }
 
 /// 同步下载视频和元数据，默认保存为
 /// `downloads/douyin/<UUID>/video.mp4` 与 `meta.json`，不覆盖已有文件。
 pub fn download(input: &str, output: Option<&Path>) -> Result<PathBuf, Error> {
+    download_with_root(input, output, &download_root())
+}
+
+/// 使用指定下载根目录同步下载视频和元数据。
+pub fn download_with_root(
+    input: &str,
+    output: Option<&Path>,
+    root: &Path,
+) -> Result<PathBuf, Error> {
     let mut video = open_video(input)?;
     let (path, metadata_path) = output
         .map(|path| (PathBuf::from(path), None))
         .unwrap_or_else(|| {
-            let (video, metadata) = default_output();
+            let directory = root.join(Uuid::new_v4().to_string());
+            let video = directory.join("video.mp4");
+            let metadata = directory.join("meta.json");
             (video, Some(metadata))
         });
     if let Some(parent) = path.parent() {

@@ -462,7 +462,7 @@ fn execution_and_outputs_round_trip_together() {
     execution.status = ExecutionStatus::Succeeded;
     execution.cost = Some("1.25".into());
     execution.duration_ms = Some(5_200);
-    execution.outputs = vec![".rh/outputs/dance/task-42/video.mp4".into()];
+    execution.outputs = vec!["rh-output/dance/task-42/video.mp4".into()];
 
     registry.upsert_execution(&execution).unwrap();
 

@@ -8,11 +8,12 @@ mod model;
 mod schema;
 mod security;
 
+pub use crate::config::DEFAULT_DATABASE_PATH;
 pub use model::{
     App, AppKind, AppParameter, Execution, ExecutionStatus, MediaKind, ParameterType,
     ParameterValueSource, Provider, ResolvedParameter,
 };
-pub use schema::{DATABASE_PATH_ENV, DEFAULT_DATABASE_PATH, configured_database_path};
+pub use schema::{DATABASE_PATH_ENV, configured_database_path};
 
 use model::validate_parameter;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};

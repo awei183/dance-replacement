@@ -2,7 +2,15 @@
 
 给定一段原视频和一张人物参考图，`dance-replacement` 将素材上传到 RunningHub，替换视频中的人物并下载 MP4 成片。
 
-## 快速开始
+## 用一句话安装和配置
+
+在仓库中打开支持技能的助手，发送这条提示词即可使用[安装技能](skills/dance-replacement-setup/SKILL.md)。
+
+> 请用 $dance-replacement-setup 下载并安装 dance-replacement，沿用已有配置和默认模特，检查 RunningHub 是否可用。缺少密钥时引导我在本机输入。
+
+安装技能优先复用兼容的 CLI，否则从 GitHub 最新 Release 下载对应平台的发布包并校验，不需要 Python 或 Rust。安装后会逐项展示配置默认值并允许修改；没有适配包时会告知用户，不会从源码构建。可在提示词中附上要导入的 RunningHub 应用 ID 或 URL。
+
+## 从源码快速开始
 
 安装支持 Rust 2024 的工具链，然后在仓库根目录执行以下命令。`cargo run --` 运行人物替换工具，`cargo run -- rh` 进入 RunningHub CLI。
 
@@ -10,7 +18,7 @@
 
 ### 1. 配置并检查密钥
 
-在当前终端设置密钥。`replace` 和 `fetch` 直接读取环境变量，即使已用 `dance-replacement rh auth set-key` 保存密钥，也需要这一步。
+主 CLI 与 `rh` 共用密钥。已通过安装技能或 `rh auth set-key` 保存密钥时，可直接执行 `cargo run -- rh check`。临时使用时可设置 `RUNNINGHUB_API_KEY`。
 
 ```bash
 export RUNNINGHUB_API_KEY='你的 RunningHub API Key'

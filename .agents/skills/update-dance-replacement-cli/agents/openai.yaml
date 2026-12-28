@@ -1,0 +1,4 @@
+interface:
+  display_name: "更新 Dance Replacement CLI"
+  short_description: "从最新 GitHub Release 更新用户环境中的 CLI"
+  default_prompt: "请用 $update-dance-replacement-cli 检查并更新用户环境中的 dance-replacement CLI，校验 Release digest 后再替换，并保留现有配置。"

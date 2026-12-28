@@ -239,10 +239,10 @@ fn cli_imports_configures_runs_and_records_a_registered_app_synchronously() {
     let _download = requests.recv_timeout(Duration::from_secs(2)).unwrap();
     assert!(import_definition.starts_with("GET /api/webapp/apiCallDemo?"));
     assert!(run_definition.starts_with("GET /api/webapp/apiCallDemo?"));
-    assert!(upload.starts_with("POST /task/openapi/upload "));
+    assert!(upload.starts_with("POST /openapi/v2/media/upload/binary "));
     assert!(upload.contains("name=\"file\""));
     assert!(upload.contains("local-video"));
-    assert!(submit.starts_with("POST /task/openapi/ai-app/run "));
+    assert!(submit.starts_with("POST /openapi/v2/run/ai-app/2079168949203304450 "));
     let submitted = body(&submit);
     let nodes = submitted["nodeInfoList"].as_array().unwrap();
     let prompt = nodes
@@ -350,7 +350,7 @@ fn cli_submits_an_app_asynchronously_and_fetches_it_into_the_registered_layout()
 
     let requests = requests.try_iter().collect::<Vec<_>>();
     assert_eq!(requests.len(), 6, "unexpected request count: {requests:#?}");
-    assert!(requests[2].starts_with("POST /task/openapi/ai-app/run "));
+    assert!(requests[2].starts_with("POST /openapi/v2/run/ai-app/2079168949203304450 "));
     assert!(requests[3].starts_with("POST /openapi/v2/query "));
     assert!(requests[4].starts_with("POST /openapi/v2/query "));
     assert!(requests[5].starts_with("GET /output.mp4 "));

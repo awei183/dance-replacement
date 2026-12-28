@@ -6,10 +6,53 @@ use tempfile::tempdir;
 
 const KEY: &str = "mock-secret-8492";
 
+#[test]
+fn alternate_origin_supports_both_runninghub_sites() {
+    assert_eq!(
+        super::alternate_origin("https://www.runninghub.cn"),
+        Some("https://www.runninghub.ai")
+    );
+    assert_eq!(
+        super::alternate_origin("https://www.runninghub.ai"),
+        Some("https://www.runninghub.cn")
+    );
+    assert_eq!(super::alternate_origin("http://127.0.0.1:8788"), None);
+}
+
+#[test]
+fn successful_http_auth_errors_are_detected() {
+    assert_eq!(
+        super::auth_message(&json!({"code":401,"msg":"ApiKey verification failed"})),
+        Some("ApiKey verification failed")
+    );
+    assert_eq!(
+        super::auth_message(&json!({"code":0,"msg":"success"})),
+        None
+    );
+}
+
+#[test]
+fn empty_node_errors_are_not_failures() {
+    assert!(!super::has_node_errors(r#"{"node_errors":{}}"#));
+    assert!(super::has_node_errors(
+        r#"{"node_errors":{"275":"invalid"}}"#
+    ));
+    assert!(super::has_node_errors("node_errors"));
+}
+
+#[test]
+fn origin_host_matches_the_selected_site() {
+    assert_eq!(
+        super::origin_host("https://www.runninghub.ai"),
+        "www.runninghub.ai"
+    );
+    assert_eq!(super::origin_host("http://127.0.0.1:8788"), "127.0.0.1");
+}
+
 fn mock(replies: Vec<(u16, Vec<u8>)>) -> (Client, Receiver<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let mut client = Client::new(KEY, true).unwrap();
-    client.origin = format!("http://{}", listener.local_addr().unwrap());
+    *client.origin.write().unwrap() = format!("http://{}", listener.local_addr().unwrap());
     client.sleep = |_| {};
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
@@ -201,14 +244,8 @@ fn app_upload_and_poll_preserve_data_and_number_only_files() {
     );
     assert_eq!(client.upload(&path).unwrap(), data);
     let upload = next(&rx);
-    assert!(upload.starts_with("POST /task/openapi/upload "));
-    for field in [
-        "name=\"apiKey\"",
-        KEY,
-        "name=\"fileType\"",
-        "name=\"file\"",
-        "abc",
-    ] {
+    assert!(upload.starts_with("POST /openapi/v2/media/upload/binary "));
+    for field in [KEY, "name=\"file\"", "abc"] {
         assert!(upload.contains(field));
     }
     let result = client
@@ -241,7 +278,7 @@ fn large_media_uses_binary_endpoint() {
     )]);
     assert_eq!(
         client.media(path.to_str().unwrap()).unwrap(),
-        format!("{}/input", client.origin)
+        format!("{}/input", client.origin())
     );
     let request = next(&rx);
     assert!(request.starts_with("POST /openapi/v2/media/upload/binary "));
@@ -254,7 +291,12 @@ fn failures_are_classified_and_secrets_redacted() {
     let (client, rx) = mock(vec![
         (403, format!(r#"{{"msg":"Bearer {KEY}"}}"#).into_bytes()),
         (200, b"not json".to_vec()),
-        ok(json!({"status":"FAILED","errorCode":"NO_CREDIT"})),
+        ok(json!({
+            "status":"FAILED",
+            "errorCode":"NO_CREDIT",
+            "errorMessage":"workflow failed",
+            "failedReason":{"exception_type":"torch.OutOfMemoryError","node_name":"WanVideoSampler"}
+        })),
     ]);
     let auth = client.get("/info", &[("webappId", "a b")]).unwrap_err();
     assert!(next(&rx).starts_with("GET /info?webappId=a+b "));
@@ -265,7 +307,12 @@ fn failures_are_classified_and_secrets_redacted() {
         client.post("/bad", &json!({})).unwrap_err().code,
         "API_ERROR"
     );
-    assert_eq!(client.poll("1").unwrap_err().code, "INSUFFICIENT_BALANCE");
+    let balance = client.poll("1").unwrap_err();
+    assert_eq!(balance.code, "INSUFFICIENT_BALANCE");
+    assert_eq!(
+        balance.detail["failedReason"]["exception_type"],
+        "torch.OutOfMemoryError"
+    );
     let submit = client
         .finish(
             json!({"apiKey":KEY}),
@@ -319,7 +366,7 @@ fn immediate_result_download_failure_preserves_existing_file() {
     let file = dir.path().join("custom.png");
     fs::write(&file, b"old").unwrap();
     let (client, rx) = mock(vec![(404, vec![])]);
-    let response = json!({"taskId":"1","status":"SUCCESS","results":[{"url":format!("{}/missing", client.origin)}]});
+    let response = json!({"taskId":"1","status":"SUCCESS","results":[{"url":format!("{}/missing", client.origin())}]});
     let output = dir.path().join("custom.jpg");
     let error = client
         .finish(

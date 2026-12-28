@@ -97,12 +97,16 @@ fn submit_registered_maps_uploads_and_records_task_for_both_ids() {
                 ("api/face.png", "image-content"),
                 ("api/dance.mp4", "video-content"),
             ] {
-                let body = mock_post(&listener, "/task/openapi/upload", json!({"fileName":file}));
+                let body = mock_post(
+                    &listener,
+                    "/openapi/v2/media/upload/binary",
+                    json!({"fileName":file}),
+                );
                 assert!(body.contains(content));
             }
             let body = mock_post(
                 &listener,
-                "/task/openapi/ai-app/run",
+                "/openapi/v2/run/ai-app/123",
                 json!({"taskId":"987"}),
             );
             serde_json::from_str::<Value>(&body).unwrap()
@@ -118,11 +122,12 @@ fn submit_registered_maps_uploads_and_records_task_for_both_ids() {
         assert_eq!(task, "987");
         let request = server.join().unwrap();
         let nodes = json!([
-            {"nodeId":"42","fieldName":"image","fieldValue":"api/face.png"},
-            {"nodeId":"19","fieldName":"video","fieldValue":"api/dance.mp4"}
+            {"nodeId":"42","fieldName":"image","fieldValue":"api/face.png","description":""},
+            {"nodeId":"19","fieldName":"video","fieldValue":"api/dance.mp4","description":""}
         ]);
-        assert_eq!(request["webappId"], 123);
         assert_eq!(request["nodeInfoList"], nodes);
+        assert_eq!(request["instanceType"], "default");
+        assert_eq!(request["usePersonalQueue"], "false");
         let records = registry.list_executions(&app.id).unwrap();
         assert_eq!(records.len(), 1);
         let record = &records[0];

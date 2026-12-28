@@ -506,19 +506,15 @@ fn missing_or_empty_node_lists_are_rejected() {
 fn submit_uses_integer_id_and_omits_default_instance() {
     for instance in ["", "default"] {
         assert_eq!(
-            submit_body(
-                "key",
-                1877265245566922800,
-                vec![json!({"nodeId":"1"})],
-                instance
-            ),
-            json!({"apiKey":"key","webappId":1877265245566922800_u64,"nodeInfoList":[{"nodeId":"1"}]})
+            submit_body(vec![json!({"nodeId":"1"})], instance),
+            json!({
+                "nodeInfoList":[{"nodeId":"1"}],
+                "instanceType":"default",
+                "usePersonalQueue":"false"
+            })
         );
     }
-    assert_eq!(
-        submit_body("key", 1, vec![], "plus")["instanceType"],
-        "plus"
-    );
+    assert_eq!(submit_body(vec![], "plus")["instanceType"], "plus");
 }
 
 #[test]

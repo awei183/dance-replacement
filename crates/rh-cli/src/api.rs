@@ -7,6 +7,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use reqwest::blocking::{Client as Http, RequestBuilder, multipart::Form};
 use reqwest::{Url, redirect::Policy};
 use serde_json::{Value, json};
+use std::{env, sync::RwLock};
 use tempfile::NamedTempFile;
 
 use crate::{Error, Result};
@@ -22,7 +23,7 @@ const QUERY: &str = "/openapi/v2/query";
 pub struct Client {
     http: Http,
     downloads: Http,
-    origin: String,
+    origin: RwLock<String>,
     key: String,
     verbose: bool,
     sleep: fn(Duration),
@@ -108,7 +109,7 @@ impl Client {
         Ok(Self {
             http,
             downloads,
-            origin: origin.into(),
+            origin: RwLock::new(origin.into()),
             key: key.into(),
             verbose,
             sleep: std::thread::sleep,
@@ -125,11 +126,11 @@ impl Client {
         registry.forbid_secret(&self.key);
     }
 
-    fn url(&self, path: &str) -> Result<String> {
-        if !path.starts_with('/') {
-            return Err(Error::new("API_ERROR", "API 路径必须以 / 开头。"));
-        }
-        Ok(format!("{}{path}", self.origin))
+    fn origin(&self) -> String {
+        self.origin
+            .read()
+            .expect("RunningHub origin lock poisoned")
+            .clone()
     }
 
     fn redact(&self, text: &str) -> String {
@@ -164,7 +165,26 @@ impl Client {
         error
     }
 
-    fn send(&self, request: RequestBuilder, upload: bool) -> Result<Value> {
+    fn send(&self, build: impl Fn(&str) -> Result<RequestBuilder>, upload: bool) -> Result<Value> {
+        let origin = self.origin();
+        let response = self.send_once(build(&origin)?, upload);
+        if !matches!(response, Err(ref error) if error.code == "AUTH_FAILED") {
+            return response;
+        }
+        let Some(fallback) = alternate_origin(&origin) else {
+            return response;
+        };
+        let response = self.send_once(build(fallback)?, upload);
+        if response.is_ok() {
+            *self
+                .origin
+                .write()
+                .expect("RunningHub origin lock poisoned") = fallback.to_owned();
+        }
+        response
+    }
+
+    fn send_once(&self, request: RequestBuilder, upload: bool) -> Result<Value> {
         let network_error = |e: reqwest::Error| {
             let reason = if e.is_timeout() {
                 "请求超时"
@@ -208,7 +228,15 @@ impl Client {
                 format!("RunningHub API 请求失败：{msg}"),
             ));
         }
-        body.map_err(|_| Error::new("API_ERROR", "RunningHub 返回了无效 JSON。"))
+        let body = body.map_err(|_| Error::new("API_ERROR", "RunningHub 返回了无效 JSON。"))?;
+        if let Some(message) = auth_message(&body) {
+            return Err(self.with_detail(
+                "AUTH_FAILED",
+                &format!("API key 验证失败：{message}"),
+                json!({"manage_url":"https://www.runninghub.cn/enterprise-api/sharedApi"}),
+            ));
+        }
+        Ok(body)
     }
 
     /// Upload a workflow input and return its RunningHub file name.
@@ -225,16 +253,24 @@ impl Client {
     }
 
     pub fn submit_app(&self, id: u64, nodes: Vec<Value>) -> Result<String> {
-        let mut body = json!({"apiKey": self.key, "webappId": id});
-        body["nodeInfoList"] = Value::Array(nodes);
-        let response = self.post("/task/openapi/ai-app/run", &body)?;
-        if response["code"] != 0 {
-            let message = response["msg"].as_str().unwrap_or("提交 AI 应用失败。");
+        let body = json!({
+            "nodeInfoList": nodes,
+            "instanceType": "default",
+            "usePersonalQueue": "false",
+        });
+        let response = self.post(&format!("/openapi/v2/run/ai-app/{id}"), &body)?;
+        if response["code"].as_i64().is_some_and(|code| code != 0) {
+            let message = response["msg"]
+                .as_str()
+                .or_else(|| response["message"].as_str())
+                .or_else(|| response["errorMessage"].as_str())
+                .unwrap_or("提交 AI 应用失败。");
             return Err(self.with_detail("SUBMIT_FAILED", message, response.clone()));
         }
         let data = &response["data"];
-        let Some(id) = scalar(&data["taskId"])
-            .filter(|id| !id.trim().is_empty() && id != "0" && !data["taskId"].is_boolean())
+        let Some(id) = scalar(&response["taskId"])
+            .or_else(|| scalar(&data["taskId"]))
+            .filter(|id| !id.trim().is_empty() && id != "0")
         else {
             return Err(self.with_detail(
                 "SUBMIT_FAILED",
@@ -242,10 +278,13 @@ impl Client {
                 response,
             ));
         };
-        if let Some(tips) = data["promptTips"]
+        let tips = response["promptTips"]
             .as_str()
-            .filter(|s| s.contains("node_errors"))
-        {
+            .or_else(|| data["promptTips"].as_str());
+        if let Some(tips) = tips.filter(|s| has_node_errors(s)) {
+            if env::var_os("DANCE_REPLACEMENT_DEBUG_UPLOAD").is_some() {
+                eprintln!("RunningHub node validation response: {}", self.redact(tips));
+            }
             return Err(self.with_detail("NODE_ERRORS", "工作流节点校验失败。", tips.into()));
         }
         Ok(id)
@@ -323,7 +362,7 @@ impl Client {
             #[cfg(debug_assertions)]
             "http"
                 if url.host_str() == Some("127.0.0.1")
-                    && url.origin().ascii_serialization() == self.origin =>
+                    && url.origin().ascii_serialization() == self.origin() =>
             {
                 &self.http
             }
@@ -380,15 +419,21 @@ impl Client {
     ///
     /// Returns network, authentication, balance, or response parsing errors.
     pub fn post(&self, path: &str, body: &Value) -> Result<Value> {
-        let mut request = self
-            .http
-            .post(self.url(path)?)
-            .bearer_auth(&self.key)
-            .json(body);
-        if matches!(path, QUERY | "/task/openapi/outputs") {
-            request = request.timeout(Duration::from_secs(30));
-        }
-        self.send(request, false)
+        self.send(
+            |origin| {
+                let mut request = self
+                    .http
+                    .post(format!("{origin}{path}"))
+                    .header("Host", origin_host(origin))
+                    .bearer_auth(&self.key)
+                    .json(body);
+                if matches!(path, QUERY | "/task/openapi/outputs") {
+                    request = request.timeout(Duration::from_secs(30));
+                }
+                Ok(request)
+            },
+            false,
+        )
     }
 
     /// Send a GET request to a RunningHub API path.
@@ -397,7 +442,16 @@ impl Client {
     ///
     /// Returns network, authentication, balance, or response parsing errors.
     pub fn get(&self, path: &str, params: &[(&str, &str)]) -> Result<Value> {
-        self.send(self.http.get(self.url(path)?).query(params), false)
+        self.send(
+            |origin| {
+                Ok(self
+                    .http
+                    .get(format!("{origin}{path}"))
+                    .header("Host", origin_host(origin))
+                    .query(params))
+            },
+            false,
+        )
     }
 
     /// Fetch the public application definition used to discover editable nodes.
@@ -481,26 +535,33 @@ impl Client {
     }
 
     fn upload_file(&self, path: &Path, endpoint: UploadEndpoint) -> Result<Value> {
-        let form = Form::new()
-            .file("file", path)
-            .map_err(|_| file_error(path))?;
         let is_app = matches!(endpoint, UploadEndpoint::App);
-        let request = match endpoint {
-            UploadEndpoint::App => {
-                let form = form
-                    .text("apiKey", self.key.clone())
-                    .text("fileType", "input");
-                self.http
-                    .post(self.url("/task/openapi/upload")?)
-                    .multipart(form)
-            }
-            UploadEndpoint::Media => self
-                .http
-                .post(self.url("/openapi/v2/media/upload/binary")?)
-                .bearer_auth(&self.key)
-                .multipart(form),
-        };
-        let mut response = self.send(request.timeout(Duration::from_secs(120)), true)?;
+        let mut response = self.send(
+            |origin| {
+                let form = Form::new()
+                    .file("file", path)
+                    .map_err(|_| file_error(path))?;
+                if env::var_os("DANCE_REPLACEMENT_DEBUG_UPLOAD").is_some() {
+                    let size = fs::metadata(path)
+                        .map(|meta| meta.len())
+                        .unwrap_or_default();
+                    eprintln!(
+                        "RunningHub upload request: POST {origin}/openapi/v2/media/upload/binary \
+                         Host={host} file={} size={size} bytes Authorization=Bearer:<redacted>",
+                        path.display(),
+                        host = origin_host(origin),
+                    );
+                }
+                let request = self
+                    .http
+                    .post(format!("{origin}/openapi/v2/media/upload/binary"))
+                    .header("Host", origin_host(origin))
+                    .bearer_auth(&self.key)
+                    .multipart(form);
+                Ok(request.timeout(Duration::from_secs(120)))
+            },
+            true,
+        )?;
         if response["code"] != 0 || (is_app && response["msg"] != "success") {
             let msg = string_field(&response, &["msg", "message"]).unwrap_or("无错误信息");
             return Err(Error::new(
@@ -550,15 +611,19 @@ impl Client {
                         self.redact(response["errorMessage"].as_str().unwrap_or("Unknown error"));
                     let code = scalar(&response["errorCode"]).unwrap_or_default();
                     if insufficient(&format!("{msg} {code}").to_ascii_lowercase()) {
-                        return Err(Error::new(
+                        return Err(self.with_detail(
                             "INSUFFICIENT_BALANCE",
-                            format!("任务失败：{msg}"),
+                            &format!("任务失败：{msg}"),
+                            response,
                         ));
                     }
-                    return Err(Error::new(
-                        "TASK_FAILED",
-                        format!("任务失败：[{}] {msg}", self.redact(&code)),
-                    ));
+                    let summary = format!(
+                        "任务失败：[{}] {}{}",
+                        self.redact(&code),
+                        msg,
+                        failure_reason_summary(&response)
+                    );
+                    return Err(self.with_detail("TASK_FAILED", &summary, response));
                 }
                 _ => {}
             }
@@ -588,7 +653,7 @@ impl Client {
     ) -> Result<Value> {
         let data = &response["data"];
         let is_app = matches!(target, TaskTarget::App { .. });
-        if is_app && response["code"] != 0 {
+        if is_app && response["code"].as_i64().is_some_and(|code| code != 0) {
             let msg = response["msg"]
                 .as_str()
                 .unwrap_or("提交 AI 应用失败。")
@@ -596,7 +661,7 @@ impl Client {
             return Err(self.with_detail("SUBMIT_FAILED", &msg, response));
         }
         let id = if is_app {
-            scalar(&data["taskId"])
+            scalar(&response["taskId"]).or_else(|| scalar(&data["taskId"]))
         } else {
             [
                 &response["taskId"],
@@ -615,14 +680,18 @@ impl Client {
             ));
         };
         if is_app
-            && data["promptTips"]
+            && response["promptTips"]
                 .as_str()
-                .is_some_and(|s| s.contains("node_errors"))
+                .or_else(|| data["promptTips"].as_str())
+                .is_some_and(has_node_errors)
         {
             return Err(self.with_detail(
                 "NODE_ERRORS",
                 "工作流节点校验失败。",
-                data["promptTips"].clone(),
+                response["promptTips"]
+                    .as_str()
+                    .map(Value::from)
+                    .unwrap_or_else(|| data["promptTips"].clone()),
             ));
         }
         let result = if !is_app
@@ -747,6 +816,59 @@ impl Client {
         tmp.persist(path).map_err(|e| write_error(e.error))?;
         Ok(())
     }
+}
+
+fn alternate_origin(origin: &str) -> Option<&'static str> {
+    match origin {
+        "https://www.runninghub.cn" => Some("https://www.runninghub.ai"),
+        "https://www.runninghub.ai" => Some("https://www.runninghub.cn"),
+        _ => None,
+    }
+}
+
+fn origin_host(origin: &str) -> String {
+    Url::parse(origin)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned))
+        .unwrap_or_else(|| origin.to_owned())
+}
+
+fn auth_message(body: &Value) -> Option<&str> {
+    let message = string_field(body, &["msg", "message"])?;
+    let combined = format!("{} {message}", body["code"]).to_ascii_lowercase();
+    ["auth", "401", "403", "token", "key", "verification"]
+        .iter()
+        .any(|term| combined.contains(term))
+        .then_some(message)
+}
+
+fn failure_reason_summary(response: &Value) -> String {
+    let reason = &response["failedReason"];
+    let mut details = Vec::new();
+    for (label, key) in [
+        ("异常", "exception_type"),
+        ("节点", "node_name"),
+        ("说明", "exception_message"),
+    ] {
+        if let Some(value) = reason[key].as_str().filter(|value| !value.is_empty()) {
+            details.push(format!("{label}：{value}"));
+        }
+    }
+    if details.is_empty() {
+        String::new()
+    } else {
+        format!("（{}）", details.join("；"))
+    }
+}
+
+pub(crate) fn has_node_errors(tips: &str) -> bool {
+    serde_json::from_str::<Value>(tips)
+        .ok()
+        .and_then(|value| value.get("node_errors").cloned())
+        .map_or_else(
+            || tips.contains("node_errors"),
+            |errors| errors.as_object().is_none_or(|object| !object.is_empty()),
+        )
 }
 
 fn string_field<'a>(value: &'a Value, names: &[&str]) -> Option<&'a str> {

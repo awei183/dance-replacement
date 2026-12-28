@@ -54,6 +54,12 @@ pub fn apply_registered_parameters(
             &item.parameter.field_name,
             &text,
         );
+        if let Some(node) = nodes.iter_mut().find(|node| {
+            node["nodeId"] == item.parameter.node_id
+                && node["fieldName"] == item.parameter.field_name
+        }) {
+            node["description"] = item.parameter.description.clone().into();
+        }
     }
     Ok(())
 }

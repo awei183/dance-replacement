@@ -62,6 +62,7 @@ pub async fn serve(listener: TcpListener, fail: bool) -> std::io::Result<()> {
         .route("/task/openapi/upload", post(upload))
         .route("/openapi/v2/media/upload/binary", post(upload))
         .route("/task/openapi/ai-app/run", post(submit))
+        .route("/openapi/v2/run/ai-app/{id}", post(submit_ai_app))
         .route("/task/openapi/create", post(submit))
         .route("/openapi/v2/{*endpoint}", post(model))
         .route("/openapi/v2/query", post(query))
@@ -165,6 +166,15 @@ async fn submit(State(mock): State<Arc<Mock>>, Json(body): Json<Value>) -> Json<
         return Json(json!({"code":400, "msg":"缺少应用或工作流 ID 或节点列表"}));
     }
     success(json!({"taskId": mock.start(mock.media("mp4"))}))
+}
+
+async fn submit_ai_app(
+    State(mock): State<Arc<Mock>>,
+    Path(id): Path<String>,
+    Json(mut body): Json<Value>,
+) -> Json<Value> {
+    body["webappId"] = id.into();
+    submit(State(mock), Json(body)).await
 }
 
 async fn model(

@@ -156,13 +156,13 @@ fn run_app(
     options: RunOptions,
 ) -> Result<Value> {
     let key = ctx.key()?;
-    let (registered, id, numeric_id) = resolve_run_target(registry, &options.webapp)?;
+    let (registered, id, _numeric_id) = resolve_run_target(registry, &options.webapp)?;
     if let Some(app) = &registered {
         registry.ensure_execution_capacity(&app.id, options.max_concurrency)?;
     }
     let client = ctx.client()?;
     let prepared = prepare_run_nodes(&client, key, &id, &registered, &options)?;
-    let body = submit_body(key, numeric_id, prepared.nodes, &options.instance_type);
+    let body = submit_body(prepared.nodes, &options.instance_type);
     let mut execution = registered.as_ref().map(|app| {
         crate::registry::Execution::new(
             &app.id,
@@ -182,7 +182,7 @@ fn run_app(
         registry.reserve_execution(record, options.max_concurrency)?;
     }
     if options.r#async {
-        submit_async_run(registry, &client, &body, execution)
+        submit_async_run(registry, &client, &id, &body, execution)
     } else {
         let app_name = registered
             .as_ref()
@@ -191,6 +191,7 @@ fn run_app(
             ctx,
             registry,
             &client,
+            &id,
             &body,
             execution,
             options.output.as_deref(),
@@ -260,11 +261,12 @@ fn prepare_run_nodes(
 fn submit_async_run(
     registry: &mut crate::registry::Registry,
     client: &Client,
+    app_id: &str,
     body: &Value,
     execution: Option<crate::registry::Execution>,
 ) -> Result<Value> {
     let mut execution = execution;
-    let task_id = match client.submit_async("/task/openapi/ai-app/run", body) {
+    let task_id = match client.submit_async(&format!("/openapi/v2/run/ai-app/{app_id}"), body) {
         Ok(task_id) => task_id,
         Err(error) => return Err(fail_run(registry, &mut execution, error)),
     };
@@ -275,17 +277,19 @@ fn submit_async_run(
     Ok(json!({"task_id": task_id, "status": "submitted"}))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn submit_sync_run(
     ctx: &Context,
     registry: &mut crate::registry::Registry,
     client: &Client,
+    app_id: &str,
     body: &Value,
     execution: Option<crate::registry::Execution>,
     output: Option<&str>,
     app_name: &str,
 ) -> Result<Value> {
     let mut execution = execution;
-    let response = match client.post("/task/openapi/ai-app/run", body) {
+    let response = match client.post(&format!("/openapi/v2/run/ai-app/{app_id}"), body) {
         Ok(response) => response,
         Err(error) => return Err(fail_run(registry, &mut execution, error)),
     };
@@ -414,7 +418,7 @@ fn list_body(sort: &str, size: i64, page: i64, days: i64) -> Value {
 }
 
 fn check_response(response: &Value, code: &'static str, fallback: &str) -> Result<()> {
-    if response["code"] == 0 {
+    if response["code"] == 0 || response["taskId"].as_str().is_some() {
         return Ok(());
     }
     let mut error = Error::new(code, response["msg"].as_str().unwrap_or(fallback));
@@ -535,27 +539,30 @@ fn apply_modifications(
     Ok(())
 }
 
-fn submit_body(key: &str, id: u64, nodes: Vec<Value>, instance_type: &str) -> Value {
-    let mut body = json!({"apiKey": key, "webappId": id});
-    body["nodeInfoList"] = Value::Array(nodes);
-    if !instance_type.is_empty() && instance_type != "default" {
-        body["instanceType"] = instance_type.into();
-    }
-    body
+fn submit_body(nodes: Vec<Value>, instance_type: &str) -> Value {
+    json!({
+        "nodeInfoList": nodes,
+        "instanceType": if instance_type.is_empty() { "default" } else { instance_type },
+        "usePersonalQueue": "false",
+    })
 }
 
 fn check_submit(response: &Value) -> Result<()> {
     check_response(response, "SUBMIT_FAILED", "提交 AI 应用失败。")?;
     let data = &response["data"];
-    let id = &data["taskId"];
+    let id = response
+        .get("taskId")
+        .filter(|id| !id.is_null())
+        .unwrap_or(&data["taskId"]);
     if id.is_null() || id == "" || id == 0 || id == false {
         let mut error = Error::new("SUBMIT_FAILED", "提交成功但响应中没有 taskId。");
         error.detail = response.clone();
         return Err(error);
     }
-    if let Some(tips) = data["promptTips"]
+    if let Some(tips) = response["promptTips"]
         .as_str()
-        .filter(|s| s.contains("node_errors"))
+        .or_else(|| data["promptTips"].as_str())
+        .filter(|s| crate::api::has_node_errors(s))
     {
         let mut error = Error::new("NODE_ERRORS", "工作流节点校验失败。");
         error.detail = tips.into();

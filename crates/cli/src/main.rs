@@ -43,13 +43,9 @@ fn help() -> String {
 {TITLE}选项{TITLE:#}
   {ACCENT}-h, --help{ACCENT:#}                            显示此帮助
 
-{TITLE}环境变量{TITLE:#}
-  RUNNINGHUB_API_KEY              API Key
-  DANCE_REPLACEMENT_OUTPUT_DIR    结果目录，默认 rh-output
-  DANCE_REPLACEMENT_DATABASE_PATH 注册库路径，默认 .rh/rh.sqlite3
-  DANCE_REPLACEMENT_DOWNLOAD_DIR  下载记录目录，默认 downloads/douyin
-  DANCE_REPLACEMENT_OUTPUT_NODE   视频输出节点，可选
-  DANCE_REPLACEMENT_PERSON_IMAGE  默认人物参考图，可选
+{TITLE}配置{TITLE:#}
+  当前目录 .dance-replacement.toml，或使用 config set 设置
+  示例文件 .dance-replacement.toml.example
 
 {TITLE}示例{TITLE:#}
   dance-replacement {ACCENT}dance{ACCENT:#} 'https://v.douyin.com/分享码/' person.png

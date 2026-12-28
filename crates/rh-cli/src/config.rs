@@ -94,49 +94,26 @@ impl ConfigStore {
     pub fn resolve(&self, overrides: ConfigOverrides) -> ResolvedConfig {
         let (api_key, api_key_source) = resolve_secret(
             overrides.api_key,
-            env::var("RUNNINGHUB_API_KEY").ok(),
             self.string("api_key"),
             self.legacy_string("api_key"),
         );
-        let (output_dir, output_dir_source) = self.resolve_path(
-            overrides.output_dir,
-            env_path(["DANCE_REPLACEMENT_OUTPUT_DIR", "RH_OUTPUT_DIR"]),
-            "output_dir",
-            DEFAULT_OUTPUT_DIR,
-        );
+        let (output_dir, output_dir_source) =
+            self.resolve_path(overrides.output_dir, "output_dir", DEFAULT_OUTPUT_DIR);
         let (database_path, database_path_source) = self.resolve_path(
             overrides.database_path,
-            env_path(["DANCE_REPLACEMENT_DATABASE_PATH", "RH_DATABASE_PATH"]),
             "database_path",
             DEFAULT_DATABASE_PATH,
         );
-        let (download_dir, download_dir_source) = self.resolve_path(
-            None,
-            env_path(["DANCE_REPLACEMENT_DOWNLOAD_DIR"]),
-            "download_dir",
-            DEFAULT_DOWNLOAD_DIR,
-        );
-        let (output_node, output_node_source) = match env::var("DANCE_REPLACEMENT_OUTPUT_NODE")
-            .or_else(|_| env::var("RUNNINGHUB_OUTPUT_NODE"))
-            .ok()
-            .filter(|value| !value.trim().is_empty())
-        {
-            Some(value) => (Some(value), "env"),
-            None => match self.string("output_node") {
-                Some((value, source)) => (Some(value), source),
-                None => (None, "default"),
-            },
+        let (download_dir, download_dir_source) =
+            self.resolve_path(None, "download_dir", DEFAULT_DOWNLOAD_DIR);
+        let (output_node, output_node_source) = match self.string("output_node") {
+            Some((value, source)) => (Some(value), source),
+            None => (None, "default"),
         };
-        let (person_image, person_image_source) = match env::var("DANCE_REPLACEMENT_PERSON_IMAGE")
-            .ok()
-            .filter(|value| !value.trim().is_empty())
-        {
-            Some(value) => (Some(self.resolve_path_value(&value, "env")), "env"),
-            None => match self.string("person_image") {
-                Some((value, source)) if value == BUILTIN_PERSON_IMAGE => (None, source),
-                Some((value, source)) => (Some(self.resolve_path_value(&value, source)), source),
-                None => (None, "default"),
-            },
+        let (person_image, person_image_source) = match self.string("person_image") {
+            Some((value, source)) if value == BUILTIN_PERSON_IMAGE => (None, source),
+            Some((value, source)) => (Some(self.resolve_path_value(&value, source)), source),
+            None => (None, "default"),
         };
         ResolvedConfig {
             api_key,
@@ -328,18 +305,25 @@ impl ConfigStore {
         self.legacy.get(key).and_then(ItemString::string)
     }
 
+    #[cfg(debug_assertions)]
+    pub(crate) fn test_api_origin(&self) -> Option<String> {
+        self.string("test_api_origin").map(|(value, _)| value)
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn test_poll_delay_ms(&self) -> Option<u64> {
+        self.string("test_poll_delay_ms")
+            .and_then(|(value, _)| value.parse().ok())
+    }
+
     fn resolve_path(
         &self,
         explicit: Option<PathBuf>,
-        environment: Option<(PathBuf, &'static str)>,
         key: &str,
         default: &str,
     ) -> (PathBuf, &'static str) {
         if let Some(path) = explicit {
             return (absolute_from(&self.current_dir, path), "cli");
-        }
-        if let Some((path, source)) = environment {
-            return (absolute_from(&self.current_dir, path), source);
         }
         if let Some((value, source)) = self.string(key) {
             return (self.resolve_path_value(&value, source), source);
@@ -421,14 +405,10 @@ fn valid_secret(raw: &str) -> Option<String> {
 
 fn resolve_secret(
     cli: Option<String>,
-    environment: Option<String>,
     workdir: Option<(String, &'static str)>,
     legacy: Option<String>,
 ) -> (Option<String>, &'static str) {
     cli.and_then(|value| valid_secret(&value).map(|value| (Some(value), "cli")))
-        .or_else(|| {
-            environment.and_then(|value| valid_secret(&value).map(|value| (Some(value), "env")))
-        })
         .or_else(|| {
             workdir
                 .and_then(|(value, source)| valid_secret(&value).map(|value| (Some(value), source)))
@@ -437,14 +417,6 @@ fn resolve_secret(
             legacy.and_then(|value| valid_secret(&value).map(|value| (Some(value), "legacy")))
         })
         .unwrap_or((None, "missing"))
-}
-
-fn env_path<const N: usize>(names: [&str; N]) -> Option<(PathBuf, &'static str)> {
-    names.into_iter().find_map(|name| {
-        env::var_os(name)
-            .filter(|value| !value.is_empty())
-            .map(|value| (PathBuf::from(value), "env"))
-    })
 }
 
 fn absolute_from(current_dir: &Path, path: PathBuf) -> PathBuf {

@@ -403,12 +403,9 @@ fn default_output() -> (PathBuf, PathBuf) {
     (directory.join("video.mp4"), directory.join("meta.json"))
 }
 
-/// 返回下载记录的根目录，可通过 `DANCE_REPLACEMENT_DOWNLOAD_DIR` 覆盖。
+/// 返回下载记录的默认根目录。CLI 自行传入配置中的目录。
 pub fn download_root() -> PathBuf {
-    std::env::var_os("DANCE_REPLACEMENT_DOWNLOAD_DIR")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("downloads/douyin"))
+    PathBuf::from("downloads/douyin")
 }
 
 /// 同步下载视频和元数据，默认保存为

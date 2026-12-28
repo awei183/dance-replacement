@@ -59,3 +59,25 @@ fn missing_api_key_is_reported_by_doctor() {
     assert_eq!(doctor["checks"][0]["key"], "api_key");
     assert_eq!(doctor["checks"][0]["ok"], true);
 }
+
+#[test]
+fn example_config_loads_with_defaults_and_no_api_key() {
+    let root = tempfile::tempdir().unwrap();
+    let current = root.path().join("project");
+    fs::create_dir_all(&current).unwrap();
+    fs::write(
+        current.join(".dance-replacement.toml"),
+        include_str!("../../../../.dance-replacement.toml.example"),
+    )
+    .unwrap();
+
+    let store = ConfigStore::load_at(current, root.path().join("home")).unwrap();
+    let config = store.resolve(ConfigOverrides::default());
+
+    assert!(config.api_key.is_none());
+    assert!(config.download_dir.ends_with("downloads/douyin"));
+    assert!(config.output_dir.ends_with("rh-output"));
+    assert!(config.database_path.ends_with(".rh/rh.sqlite3"));
+    assert!(config.output_node.is_none());
+    assert!(config.person_image.is_none());
+}

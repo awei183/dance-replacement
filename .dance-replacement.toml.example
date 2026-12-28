@@ -1,0 +1,11 @@
+# 复制为 .dance-replacement.toml 后填写密钥；实际文件已被 Git 忽略。
+api_key = ""
+download_dir = "downloads/douyin"
+output_dir = "rh-output"
+database_path = ".rh/rh.sqlite3"
+# output_node = "视频输出节点 ID"  # 不填写时自动选择
+person_image = "builtin"
+
+# 仅本地调试构建使用，发布版忽略。
+# test_api_origin = "http://127.0.0.1:8788"
+# test_poll_delay_ms = "0"

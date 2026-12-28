@@ -117,9 +117,6 @@ const MIGRATIONS: &[(i64, &str, &str)] = &[
     ),
 ];
 
-/// Environment variable that overrides the local registry path.
-pub const DATABASE_PATH_ENV: &str = "RH_DATABASE_PATH";
-
 pub(super) fn open(path: &Path) -> Result<Connection> {
     let path = std::path::absolute(path)?;
     if let Some(parent) = path
@@ -142,7 +139,7 @@ pub(super) fn open(path: &Path) -> Result<Connection> {
     Ok(connection)
 }
 
-/// Resolve the registry path from CLI override, environment, or project default.
+/// Resolve the registry path from CLI override or shared configuration.
 ///
 /// # Errors
 ///

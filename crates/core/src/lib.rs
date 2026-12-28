@@ -72,7 +72,7 @@ fn result_url<'a>(body: &'a Value, node: Option<&str>) -> Result<&'a str, Error>
         .ok_or(Error::Invalid("未找到目标 MP4 视频，请核对输出节点"))?;
     if videos.next().is_some() {
         return Err(Error::Invalid(
-            "存在多个视频，请设置 RUNNINGHUB_OUTPUT_NODE 后用 fetch 获取结果",
+            "存在多个视频，请在 .dance-replacement.toml 中设置 output_node 后用 fetch 获取结果",
         ));
     }
     Ok(raw)

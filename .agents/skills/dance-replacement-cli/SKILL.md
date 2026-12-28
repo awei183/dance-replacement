@@ -1,6 +1,7 @@
 ---
 name: dance-replacement-cli
 description: Use the dance-replacement CLI for Douyin downloads, end-to-end dance replacement, RunningHub models and apps, task recovery, and local app registry management.
+disable-model-invocation: true
 metadata:
   short-description: Operate dance-replacement and rh commands
 ---
@@ -16,7 +17,7 @@ Use this skill when a task requires operating the repository's CLI, including do
 - RunningHub model generation, AI app execution, and dance replacement may cost money. Confirm the intended application, inputs, output path, and whether a new submission is desired before sending a billable request.
 - Preserve a returned task ID. If polling or downloading fails after submission, use `fetch` or `rh task fetch` instead of submitting the same work again.
 - Use `--json` for scripts and machine-readable output. Successful JSON is written to stdout; structured errors are written to stderr with a nonzero exit code. Do not parse human-readable status text when JSON is available.
-- Never expose a full API key in logs, documentation, or command output. Prefer environment/configuration over putting secrets in shell history.
+- Never expose a full API key in logs, documentation, or command output. Prefer the user config file over putting secrets in shell history.
 
 ## Top-Level CLI
 
@@ -34,11 +35,11 @@ The binary is `dance-replacement`. Its direct commands are:
 | `model` | `dance-replacement model <set|show|get>` | Manage the default person reference image. |
 | `rh` | `dance-replacement rh <SUBCOMMAND> [OPTIONS]` | Enter the full RunningHub CLI described below. |
 
-Top-level `replace`, `fetch`, and `dance` require `RUNNINGHUB_API_KEY`; they do not read the key saved by `rh auth set-key`. The optional `RUNNINGHUB_OUTPUT_NODE` selects a specific video output when a task has multiple video outputs.
+Top-level `replace`, `fetch`, and `dance` read the same `api_key` saved by `rh auth set-key`. Set `output_node` in `.dance-replacement.toml` when a task has multiple video outputs.
 
-- `DANCE_REPLACEMENT_DOWNLOAD_DIR`: managed Douyin download directory, default `downloads/douyin`.
-- `DANCE_REPLACEMENT_OUTPUT_NODE`: optional video output node ID.
-- `DANCE_REPLACEMENT_PERSON_IMAGE`: default person reference image path.
+- `download_dir`: managed Douyin download directory, default `downloads/douyin`.
+- `output_node`: optional video output node ID.
+- `person_image`: default person reference image path.
 
 ### End-to-end dance replacement
 
@@ -61,11 +62,11 @@ dance-replacement download list --json
 dance-replacement download show <DIRECTORY_UUID_OR_DOUYIN_ID>
 ```
 
-Automatic Douyin downloads store `video.mp4` and `meta.json` in the managed download directory. `download list` scans those records and `download show` prints the complete saved metadata. Set `DANCE_REPLACEMENT_DOWNLOAD_DIR` when the managed directory is elsewhere.
+Automatic Douyin downloads store `video.mp4` and `meta.json` in the managed download directory. `download list` scans those records and `download show` prints the complete saved metadata. Set `download_dir` in the config file when the managed directory is elsewhere.
 
 ## Shared Configuration
 
-Configuration lookup uses the current directory `.dance-replacement.toml` first, then the home configuration at `dance-replacement/config.toml`. Explicit CLI values and environment variables take precedence over both files. API Key is the only required value.
+Configuration lookup uses the current directory `.dance-replacement.toml` first, then the home configuration at `dance-replacement/config.toml`. Explicit CLI values take precedence over both files. Start from the repository's `.dance-replacement.toml.example` when creating a project config. API Key is the only required value.
 
 ```bash
 dance-replacement config set api_key <KEY>
@@ -105,9 +106,9 @@ The full form is `dance-replacement rh [OPTIONS] <COMMAND>`. These options can a
 
 Configuration precedence:
 
-- API key: `--api-key` > `RUNNINGHUB_API_KEY` > `${XDG_CONFIG_HOME:-~/.config}/rh/config.toml` (`api_key`) > legacy OpenClaw RunningHub config.
-- Output directory: `--output-dir` > `RH_OUTPUT_DIR` > `config.toml` (`output_dir`) > `./rh-output`.
-- Registry database: `--database` > `RH_DATABASE_PATH` > `./.rh/rh.sqlite3` in the current directory.
+- API key: `--api-key` > current directory `.dance-replacement.toml` > user `dance-replacement/config.toml` > legacy `~/.config/rh/config.toml`.
+- Output directory: `--output-dir` > current directory config > user config > `./rh-output`.
+- Registry database: `--database` > current directory config > user config > `./.rh/rh.sqlite3`.
 
 Use `rh auth show` to inspect the key source and a redacted prefix. The registry stores apps, parameters, and execution history, but never stores the API key.
 
@@ -122,7 +123,7 @@ dance-replacement rh auth show
 dance-replacement rh auth set-output-dir <DIRECTORY>
 ```
 
-`check` validates the resolved key and reports account/balance status. `auth set-key` writes the key to the user config; use an environment variable or `--api-key` when avoiding secrets in shell history.
+`check` validates the resolved key and reports account/balance status. `auth set-key` writes the key to the user config; use the local config file to avoid putting the key in shell history.
 
 ### Standard models
 

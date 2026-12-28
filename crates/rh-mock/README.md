@@ -22,11 +22,16 @@ cargo run -p rh-mock
 
 ## 终端二 · 跑通人物替换
 
-复制服务启动时打印的两行 `export`。默认端口对应以下配置。使用 `cargo run` 的调试构建，只有调试构建会读取 `RH_CLI_TEST_API_ORIGIN` 和 `RH_CLI_TEST_POLL_DELAY_MS`。
+从根目录的 `.dance-replacement.toml.example` 复制配置到 `.dance-replacement.toml`，填入下列配置。仅调试构建会读取 `test_api_origin` 和 `test_poll_delay_ms`，发布版始终连接正式服务。端口设为 `0` 时，用服务启动后打印的地址替换示例端口。
+
+```toml
+api_key = "local-test-key"
+database_path = ".rh/mock.sqlite3"
+test_api_origin = "http://127.0.0.1:8788"
+test_poll_delay_ms = "0"
+```
 
 ```bash
-export RH_CLI_TEST_API_ORIGIN=http://127.0.0.1:8788
-export RUNNINGHUB_API_KEY=local-test-key RH_CLI_TEST_POLL_DELAY_MS=0 RH_DATABASE_PATH=.rh/mock.sqlite3
 cargo run -- rh --json check
 ```
 
@@ -57,4 +62,4 @@ cargo run -- rh task fetch '任务ID'
 - 应用详情使用固定的 `275:video`、`39:image` 和 `52:prompt` 节点。服务读取上传内容后丢弃，下载返回固定测试样本。标准模型按内置目录返回 PNG、MP4 或文本，音频和 3D 端点返回 HTTP 501。
 - 自动化测试可绑定 `127.0.0.1:0`，用 `rh_mock::serve(listener, fail)` 启动独立实例。参见 [集成测试](tests/server.rs)。
 
-结束联调后关闭专用终端，即可清除本次设置的环境变量。
+结束联调后关闭专用终端，并移除本地测试配置，避免后续误用模拟密钥和数据库。

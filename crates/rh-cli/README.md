@@ -46,12 +46,11 @@ rh image --prompt "一只戴着宇航头盔的柴犬，3D 渲染" --model 1
 
 ### API Key
 
-可用 `rh auth set-key` 保存密钥，也可设置环境变量，或为单次命令传入 `--api-key`：
+可用 `rh auth set-key` 保存密钥，也可写入当前目录的 `.dance-replacement.toml`，或为单次命令传入 `--api-key`：
 
 ```bash
 rh auth set-key YOUR_RUNNINGHUB_API_KEY
 rh auth show
-export RUNNINGHUB_API_KEY='YOUR_RUNNINGHUB_API_KEY'
 rh --api-key YOUR_RUNNINGHUB_API_KEY check
 ```
 
@@ -60,15 +59,15 @@ CLI 按以下顺序选取第一个有效密钥：
 | 优先级 | 来源 |
 | --- | --- |
 | 1 | `--api-key` |
-| 2 | `RUNNINGHUB_API_KEY` |
-| 3 | `config.toml` 中的 `api_key` |
-| 4 | OpenClaw 配置中 RunningHub 的 `apiKey` 或 `RUNNINGHUB_API_KEY` |
+| 2 | 当前目录 `.dance-replacement.toml` 中的 `api_key` |
+| 3 | 用户配置 `dance-replacement/config.toml` 中的 `api_key` |
+| 4 | 旧版 `~/.config/rh/config.toml` 中的 `api_key` |
 
-配置文件位于 Unix 系统的 `${XDG_CONFIG_HOME:-~/.config}/rh/config.toml`，Windows 为 `%APPDATA%\rh\config.toml`。`rh auth show` 只显示密钥前缀，不显示完整密钥。由于命令行参数可能出现在 Shell 历史或进程参数中，日常使用建议优先采用配置文件或环境变量。
+用户配置文件位于 Unix 系统的 `${XDG_CONFIG_HOME:-~/.config}/dance-replacement/config.toml`，Windows 为 `%APPDATA%\dance-replacement\config.toml`。`rh auth show` 只显示密钥前缀，不显示完整密钥。由于命令行参数可能出现在 Shell 历史或进程参数中，日常使用建议填写配置文件；不要提交含密钥的文件。
 
 ### 输出目录
 
-不指定输出目录时，默认写入运行命令时的当前目录下的 `./rh-output`。可用 `--output-dir`、`RH_OUTPUT_DIR` 或配置文件中的 `output_dir` 覆盖。优先级从高到低依次为命令行、环境变量、配置文件、默认值。
+不指定输出目录时，默认写入运行命令时的当前目录下的 `./rh-output`。可用 `--output-dir` 或配置文件中的 `output_dir` 覆盖。优先级从高到低依次为命令行、工作目录配置、用户配置、默认值。
 
 ```bash
 rh auth set-output-dir ./output
@@ -77,7 +76,7 @@ rh --output-dir ./out image --prompt "a cat" --model 1
 
 ### 注册库路径
 
-本地注册库默认位于当前目录的 `.rh/rh.sqlite3`。可用 `--database`、`RH_DATABASE_PATH` 或默认路径中的第一个值覆盖，优先级从高到低为命令行、环境变量、默认路径。
+本地注册库默认位于当前目录的 `.rh/rh.sqlite3`。可用 `--database` 或配置文件中的 `database_path` 覆盖，优先级从高到低为命令行、工作目录配置、用户配置、默认路径。
 
 ```bash
 rh registry path
@@ -329,7 +328,7 @@ printf '生成完成：%s\n' "$path"
 
 | 错误码 | 含义 | 建议 |
 | --- | --- | --- |
-| `NO_API_KEY` | 未找到有效密钥 | 执行 `rh auth set-key` 或设置 `RUNNINGHUB_API_KEY` |
+| `NO_API_KEY` | 未找到有效密钥 | 执行 `rh auth set-key` 或填写 `.dance-replacement.toml` |
 | `AUTH_FAILED` | 密钥无效或请求未授权 | 检查密钥是否正确、有效 |
 | `INSUFFICIENT_BALANCE` | 余额不足 | 检查余额或 RunningHub 套餐 |
 | `ENDPOINT_NOT_FOUND` | 端点不在内置目录 | 使用 `rh model list` 查看当前随包目录 |

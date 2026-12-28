@@ -17,12 +17,9 @@ async fn main() -> std::io::Result<()> {
     let args = Args::parse();
     let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, args.port)).await?;
     println!("RunningHub mock 已启动，另开终端执行：");
+    println!("test_api_origin = \"http://{}\"", listener.local_addr()?);
     println!(
-        "export RH_CLI_TEST_API_ORIGIN=http://{}",
-        listener.local_addr()?
-    );
-    println!(
-        "export RUNNINGHUB_API_KEY=local-test-key RH_CLI_TEST_POLL_DELAY_MS=0 RH_DATABASE_PATH=.rh/mock.sqlite3"
+        "在 .dance-replacement.toml 中填写 api_key = \"local-test-key\"、database_path = \".rh/mock.sqlite3\" 和 test_poll_delay_ms = \"0\""
     );
     rh_mock::serve(listener, args.fail).await
 }

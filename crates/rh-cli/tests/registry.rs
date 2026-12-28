@@ -737,7 +737,6 @@ fn cli_reports_and_creates_the_default_database_without_storing_its_api_key() {
     let secret = "cli-secret-that-must-not-be-stored";
     let output = Command::new(env!("CARGO_BIN_EXE_rh"))
         .current_dir(workspace.path())
-        .env_remove("RH_DATABASE_PATH")
         .args(["--api-key", secret, "registry", "path", "--json"])
         .output()
         .unwrap();
@@ -777,7 +776,6 @@ fn existing_cli_commands_initialize_the_registry_without_changing_their_output()
     let database = workspace.path().join(".rh/rh.sqlite3");
     let output = Command::new(env!("CARGO_BIN_EXE_rh"))
         .current_dir(workspace.path())
-        .env_remove("RH_DATABASE_PATH")
         .args(["model", "list", "--type", "image", "--json"])
         .output()
         .unwrap();
@@ -864,13 +862,17 @@ fn cli_lists_registered_apps_and_shows_their_node_metadata() {
 }
 
 #[test]
-fn cli_database_path_prefers_the_option_over_the_environment() {
+fn cli_database_path_prefers_the_option_over_the_config_file() {
     let workspace = tempfile::tempdir().unwrap();
-    let from_environment = workspace.path().join("environment.sqlite3");
+    let from_config = workspace.path().join("configured.sqlite3");
     let from_option = workspace.path().join("explicit.sqlite3");
+    std::fs::write(
+        workspace.path().join(".dance-replacement.toml"),
+        "database_path = 'configured.sqlite3'\n",
+    )
+    .unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_rh"))
         .current_dir(workspace.path())
-        .env("RH_DATABASE_PATH", &from_environment)
         .arg("--database")
         .arg(&from_option)
         .args(["registry", "path", "--json"])
@@ -888,13 +890,19 @@ fn cli_database_path_prefers_the_option_over_the_environment() {
         std::path::absolute(&from_option).unwrap()
     );
     assert!(from_option.is_file());
-    assert!(!from_environment.exists());
+    assert!(!from_config.exists());
 }
 
 #[test]
-fn cli_database_path_uses_the_environment_override() {
+fn cli_database_path_uses_the_config_file_instead_of_the_old_environment_override() {
     let workspace = tempfile::tempdir().unwrap();
+    let from_config = workspace.path().join("configured.sqlite3");
     let from_environment = workspace.path().join("environment.sqlite3");
+    std::fs::write(
+        workspace.path().join(".dance-replacement.toml"),
+        "database_path = 'configured.sqlite3'\n",
+    )
+    .unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_rh"))
         .current_dir(workspace.path())
         .env("RH_DATABASE_PATH", &from_environment)
@@ -910,9 +918,10 @@ fn cli_database_path_uses_the_environment_override() {
     let response: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(
         PathBuf::from(response["database_path"].as_str().unwrap()),
-        std::path::absolute(&from_environment).unwrap()
+        from_config.canonicalize().unwrap()
     );
-    assert!(from_environment.is_file());
+    assert!(from_config.is_file());
+    assert!(!from_environment.exists());
 }
 
 #[test]

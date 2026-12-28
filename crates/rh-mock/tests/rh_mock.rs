@@ -46,7 +46,8 @@ fn mock_port_zero_prints_a_usable_origin_and_fail_controls_outcome() {
             .take(3)
             .find_map(|line| {
                 line.unwrap()
-                    .strip_prefix("export RH_CLI_TEST_API_ORIGIN=")
+                    .strip_prefix("test_api_origin = \"")
+                    .and_then(|value| value.strip_suffix('"'))
                     .map(str::to_owned)
             })
             .expect("missing local API origin");

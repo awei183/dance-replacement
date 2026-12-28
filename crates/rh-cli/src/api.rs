@@ -57,9 +57,7 @@ impl Client {
     /// Returns `API_ERROR` when the HTTP client cannot be initialized.
     pub fn new(key: &str, verbose: bool) -> Result<Self> {
         #[cfg(debug_assertions)]
-        if let Ok(origin) = std::env::var("RH_CLI_TEST_API_ORIGIN")
-            && !origin.trim().is_empty()
-        {
+        if let Some(origin) = crate::config::ConfigStore::load()?.test_api_origin() {
             if !Url::parse(&origin).is_ok_and(|url| url.host_str() == Some("127.0.0.1")) {
                 return Err(Error::new("API_ERROR", "测试地址必须指向 127.0.0.1。"));
             }
@@ -102,9 +100,8 @@ impl Client {
             .map_err(init_error)?;
         let downloads = builder().referer(false).build().map_err(init_error)?;
         #[cfg(debug_assertions)]
-        let test_sleep = std::env::var("RH_CLI_TEST_POLL_DELAY_MS")
-            .ok()
-            .and_then(|value| value.parse::<u64>().ok())
+        let test_sleep = crate::config::ConfigStore::load()?
+            .test_poll_delay_ms()
             .map(Duration::from_millis);
         #[cfg(not(debug_assertions))]
         let test_sleep = None;

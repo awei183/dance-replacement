@@ -28,6 +28,13 @@ impl Mock {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("video.mp4"), VIDEO).unwrap();
         fs::write(dir.path().join("image.png"), IMAGE).unwrap();
+        fs::write(
+            dir.path().join(".dance-replacement.toml"),
+            format!(
+                "api_key = '{KEY}'\ndatabase_path = 'mock.sqlite3'\ntest_api_origin = '{origin}'\ntest_poll_delay_ms = '0'\n"
+            ),
+        )
+        .unwrap();
         Self {
             _runtime: runtime,
             origin,
@@ -41,13 +48,7 @@ impl Mock {
             .env("HOME", root)
             .env("USERPROFILE", root)
             .env("APPDATA", root)
-            .env("XDG_CONFIG_HOME", root)
-            .env("RH_CLI_TEST_API_ORIGIN", &self.origin)
-            .env("RH_CLI_TEST_POLL_DELAY_MS", "0")
-            .env("RH_DATABASE_PATH", root.join("mock.sqlite3"))
-            .env("RUNNINGHUB_API_KEY", KEY)
-            .env_remove("RH_OUTPUT_DIR")
-            .env_remove("RUNNINGHUB_OUTPUT_NODE");
+            .env("XDG_CONFIG_HOME", root);
         cmd
     }
 
@@ -134,12 +135,16 @@ fn help_matches_help_flag_at_every_level() {
 #[test]
 fn auth_set_key_show_set_output_dir_and_check() {
     let mock = Mock::new(false);
+    fs::write(
+        mock.dir.path().join(".dance-replacement.toml"),
+        format!(
+            "database_path = 'mock.sqlite3'\ntest_api_origin = '{}'\ntest_poll_delay_ms = '0'\n",
+            mock.origin
+        ),
+    )
+    .unwrap();
     let run = |args: &[&str]| {
-        let out = mock
-            .json_command(args)
-            .env_remove("RUNNINGHUB_API_KEY")
-            .output()
-            .unwrap();
+        let out = mock.json_command(args).output().unwrap();
         assert!(out.status.success(), "{args:?}: {out:?}");
         let value: Value = serde_json::from_slice(&out.stdout).unwrap();
         assert!(!value.to_string().contains(KEY));
@@ -215,7 +220,7 @@ fn registry_path_import_list_show_params_set_default_set_param_and_refresh() {
     let path = mock.rh(&["registry", "path"]);
     assert_eq!(
         Path::new(path["database_path"].as_str().unwrap()),
-        mock.dir.path().join("mock.sqlite3")
+        mock.dir.path().join("mock.sqlite3").canonicalize().unwrap()
     );
     let app = mock.import();
     let id = app["id"].as_str().unwrap();

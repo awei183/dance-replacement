@@ -18,10 +18,9 @@
 
 ### 1. 配置并检查密钥
 
-主 CLI 与 `rh` 共用密钥。已通过安装技能或 `rh auth set-key` 保存密钥时，可直接执行 `cargo run -- rh check`。临时使用时可设置 `RUNNINGHUB_API_KEY`。
+主 CLI 与 `rh` 共用密钥。把仓库根目录的 `.dance-replacement.toml.example` 复制为 `.dance-replacement.toml`，填入 `api_key`，或使用 `rh auth set-key` 保存到用户配置。真实配置文件已被 Git 忽略。
 
 ```bash
-export RUNNINGHUB_API_KEY='你的 RunningHub API Key'
 cargo run -- rh check
 ```
 
@@ -37,7 +36,7 @@ cargo run -- rh registry import "https://www.runninghub.cn/ai-detail/$APP_ID"
 cargo run -- rh registry show "$APP_ID"
 ```
 
-注册库默认位于当前目录的 `.rh/rh.sqlite3`。跨目录运行时，将 `RH_DATABASE_PATH` 设为同一个数据库的绝对路径。
+注册库默认位于当前目录的 `.rh/rh.sqlite3`。跨目录运行时，在各自的 `.dance-replacement.toml` 中将 `database_path` 指向同一个数据库的绝对路径。
 
 ### 3. 替换人物并下载成片
 
@@ -59,7 +58,7 @@ cargo run -- replace "$APP_ID" dance.mp4 person.png result.mp4
 cargo run -- fetch '任务ID' result.mp4
 ```
 
-如果任务有多个视频输出，先设置 `RUNNINGHUB_OUTPUT_NODE` 指向成片节点。若未收到任务 ID，先到 RunningHub 控制台确认任务是否已创建，避免重复计费。
+如果任务有多个视频输出，先在 `.dance-replacement.toml` 中设置 `output_node` 指向成片节点。若未收到任务 ID，先到 RunningHub 控制台确认任务是否已创建，避免重复计费。
 
 ## 下载抖音原视频：`douyin`
 
@@ -77,7 +76,7 @@ cargo run -- douyin 'https://v.douyin.com/分享码/'
 
 ## 管理已下载视频：`download`
 
-默认下载记录保存在 `downloads/douyin`，可以通过 `DANCE_REPLACEMENT_DOWNLOAD_DIR` 修改目录。自动下载产生的目录 UUID 和抖音作品 ID 都可以作为视频 ID。
+默认下载记录保存在 `downloads/douyin`，可以通过配置文件中的 `download_dir` 修改目录。自动下载产生的目录 UUID 和抖音作品 ID 都可以作为视频 ID。
 
 ```bash
 cargo run -- download list
@@ -142,7 +141,7 @@ cargo run -- rh video --model 3 -p 'a dancer in neon street' --duration 5
 
 ## 统一配置：`config`
 
-配置文件优先读取当前工作目录的 `.dance-replacement.toml`，再读取家目录的 `dance-replacement/config.toml`。命令行选项和环境变量优先于配置文件。API Key 没有默认值，其余配置都有默认值。
+配置文件优先读取当前工作目录的 `.dance-replacement.toml`，再读取家目录的 `dance-replacement/config.toml`。命令行显式选项优先于配置文件，API Key 没有默认值，其余配置都有默认值。可从根目录的 [配置示例](.dance-replacement.toml.example)开始。
 
 ```bash
 cargo run -- config set api_key '你的 RunningHub API Key'
@@ -172,7 +171,7 @@ cargo run -- dance 'https://v.douyin.com/分享码/'
 
 ## 开发
 
-本地模拟 RunningHub 时，先运行 `cargo run -p rh-mock`，再在另一个终端执行启动时打印的两行 `export`，然后用 `cargo run -- rh check` 确认 `api_type` 为 `MOCK`。参见[本地联调文档](crates/rh-mock/README.md)。
+本地模拟 RunningHub 时，先运行 `cargo run -p rh-mock`，再按服务提示在本地配置文件填写测试密钥和地址，然后用 `cargo run -- rh check` 确认 `api_type` 为 `MOCK`。参见[本地联调文档](crates/rh-mock/README.md)。
 
 `crates/cli` 提供命令行入口。`crates/core` 编排人物替换流程，复用 `crates/rh-cli` 的 RunningHub 客户端。`crates/douyin` 负责下载公开视频。
 

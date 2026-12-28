@@ -126,18 +126,18 @@ fn definition() -> Value {
 }
 
 fn rh(workspace: &Path, database: &Path, origin: &str, args: &[&str]) -> Output {
+    fs::write(
+        workspace.join(".dance-replacement.toml"),
+        format!("test_api_origin = '{origin}'\ntest_poll_delay_ms = '0'\n"),
+    )
+    .unwrap();
     Command::new(env!("CARGO_BIN_EXE_rh"))
         .current_dir(workspace)
         .env("HOME", workspace.join("home"))
         .env("XDG_CONFIG_HOME", workspace.join("config"))
-        .env("RH_CLI_TEST_API_ORIGIN", origin)
-        .env("RH_CLI_TEST_POLL_DELAY_MS", "0")
         .env("NO_PROXY", "127.0.0.1,localhost")
         .env_remove("HTTP_PROXY")
         .env_remove("HTTPS_PROXY")
-        .env_remove("RUNNINGHUB_API_KEY")
-        .env_remove("RH_DATABASE_PATH")
-        .env_remove("RH_OUTPUT_DIR")
         .arg("--database")
         .arg(database)
         .arg("--api-key")

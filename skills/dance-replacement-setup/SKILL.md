@@ -17,16 +17,16 @@ disable-model-invocation: true
 
 ## 逐项引导配置
 
-先在选定工作目录运行 `config show --json` 和 `model show --json`，展示有效值与来源。逐项问用户是否保留当前值或输入新值；每项都给出以下默认值，已有配置或环境变量时以当前有效值为默认值。用户可跳过任何一项，回车即保留，不用重复输入；仅对明确选择修改的项写入配置，避免覆盖旧设置。需要跨项目使用时问清作用范围，使用 `--global` 并建议绝对路径；否则 `config set <键> <值>` 写入当前工作目录。
+先在选定工作目录运行 `config show --json` 和 `model show --json`，展示有效值与来源。逐项问用户是否保留当前值或输入新值；每项都给出以下默认值，已有配置时以当前有效值为默认值。用户可跳过任何一项，回车即保留，不用重复输入；仅对明确选择修改的项写入配置，避免覆盖旧设置。需要跨项目使用时问清作用范围，使用 `--global` 并建议绝对路径；否则 `config set <键> <值>` 写入当前工作目录。新目录可参考仓库根目录的 `.dance-replacement.toml.example`。
 
 - `download_dir`：默认 `downloads/douyin`。
 - `output_dir`：默认 `rh-output`。
 - `database_path`：默认 `.rh/rh.sqlite3`。
 - `output_node`：默认自动选择；自动模式无需写入覆盖值，已有显式值可保留，用户要恢复自动时需先核实并移除该项的配置覆盖。
 - `person_image`：默认 `builtin` 内置人物图；自定义图片先检查文件，再用 `model set <路径>` 写入当前工作目录。恢复内置图用 `config set person_image builtin`。
-- `api_key`：默认保留已生效的密钥，否则暂不配置。只向用户显示是否已设置及来源，不显示密钥内容。已有 `RUNNINGHUB_API_KEY` 会自动生效。用户选择新增或更换时，引导其在**自己的交互终端**使用隐藏输入读取密钥，再执行 `config set api_key "$key" --global`（Windows 用对应的 PowerShell 安全输入），立即清除临时变量；不要让用户在聊天里粘贴密钥，也不要把明文写进命令、脚本、日志或 agent 工具参数。若 agent 不能安全代为输入，明确给出本机操作步骤，待用户完成后继续检查。CLI 目前通过命令参数接收密钥，进程运行期间本机其他进程可能观察到参数；需要更严格保密时建议仅在本机设置 `RUNNINGHUB_API_KEY`，并说明同机进程环境变量也有可见性限制。
+- `api_key`：默认保留已生效的密钥，否则暂不配置。只向用户显示是否已设置及来源，不显示密钥内容。用户选择新增或更换时，引导其在**自己的交互终端**使用隐藏输入读取密钥，再执行 `config set api_key "$key" --global`（Windows 用对应的 PowerShell 安全输入），立即清除临时变量；不要让用户在聊天里粘贴密钥，也不要把明文写进命令、脚本、日志或 agent 工具参数。若 agent 不能安全代为输入，明确给出本机操作步骤，待用户完成后继续检查。CLI 目前通过命令参数接收密钥，进程运行期间本机其他进程可能观察到参数。
 
-配置优先级为命令行、环境变量、工作目录 `.dance-replacement.toml`、用户配置、内置默认值；密钥还兼容旧的 `~/.config/rh/config.toml`。每项变更后用 `config get <键> --json` 核对有效值和来源；环境变量覆盖所写配置时告知用户。密钥只检查脱敏的来源。
+配置优先级为命令行、工作目录 `.dance-replacement.toml`、用户配置、内置默认值；密钥还兼容旧的 `~/.config/rh/config.toml`。每项变更后用 `config get <键> --json` 核对有效值和来源。密钥只检查脱敏的来源。
 
 ## 验收
 

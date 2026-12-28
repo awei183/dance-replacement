@@ -13,20 +13,22 @@ disable-model-invocation: true
 1. 告知用户安装位置默认是 macOS/Linux 的 `~/.local/bin` 或 Windows 的 `%LOCALAPPDATA%\Programs\dance-replacement\bin`，允许输入其他用户目录；复用 PATH 或所选目录中已安装且 `--help` 包含 `config`、`model`、`dance`、`rh` 的 CLI。用户要求更新时仍下载最新 Release。不要覆盖已有文件，更新时先征得覆盖许可。
 2. 检测操作系统与架构，从 `https://api.github.com/repos/awei183/dance-replacement/releases/latest` 读取最新正式 Release 的资产地址，选择 `dance-replacement-macos-arm64.zip`、`dance-replacement-macos-x64.zip` 或 `dance-replacement-windows-x64.zip`。用 agent 可用的 HTTP/终端工具下载；仅信任 `https://github.com/awei183/dance-replacement/releases/download/` 下的资产。按 GitHub API 提供的 `sha256:` digest 校验下载文件；缺少摘要时说明无法校验，让用户决定是否继续。解压到临时目录，仅安装包内的 `dance-replacement` 或 `dance-replacement.exe`，验证 `--help` 包含上述命令后再放入选定目录。保持工作目录不变，不覆盖用户原有文件。
 3. 平台无对应资产、下载失败、校验失败或命令不兼容时停止安装并报告具体原因与 Release 页面 `https://github.com/awei183/dance-replacement/releases/latest`；不要转为 Cargo/源码安装。Linux 仅在 Release 实际提供匹配资产时才安装。没有下载或终端能力时提供该平台的手工下载、解压、校验与安装步骤，不声称已经安装。
-4. 后续始终用已验证的可执行文件绝对路径执行命令，下文简写为 `dance-replacement`。若不在 PATH，优先给出绝对路径；用户同意更改环境时才将安装目录加入用户级 PATH，并在新终端验证。
+4. 后续始终用已验证的可执行文件绝对路径执行命令，下文简写为 `dance-replacement`。若不在 PATH，优先给出绝对路径；用户同意更改环境时才将安装目录加入用户级 PATH，并在新终端验证。二进制安装目录只存程序，不作为配置目录。
 
 ## 逐项引导配置
 
-先在选定工作目录运行 `config show --json` 和 `model show --json`，展示有效值与来源。逐项问用户是否保留当前值或输入新值；每项都给出以下默认值，已有配置时以当前有效值为默认值。用户可跳过任何一项，回车即保留，不用重复输入；仅对明确选择修改的项写入配置，避免覆盖旧设置。需要跨项目使用时问清作用范围，使用 `--global` 并建议绝对路径；否则 `config set <键> <值>` 写入当前工作目录。新目录可参考仓库根目录的 `.dance-replacement.toml.example`。
+配置统一保存到**启动安装流程时 agent 的当前工作目录**下的 `.dance-replacement.toml`，与 CLI 二进制安装位置分开。所有 CLI 命令都通过 `cwd` 指向该工作目录执行；不要切换到二进制目录，也不要使用 `--global`。
+
+先在该目录运行 `config show --json` 和 `model show --json`，展示当前有效值与来源，并确认 `files.workdir` 是 `<agent工作目录>/.dance-replacement.toml`。逐项询问用户保留当前有效值还是输入新值，给出下列默认值。将最终有效的非密钥配置写入工作目录文件，即使值来自用户级配置也要写入，以免依赖全局设置。用户跳过表示保留当前有效值并将其落到工作目录文件；没有有效值且用户跳过时使用默认值。仅 `api_key` 可以留空。
 
 - `download_dir`：默认 `downloads/douyin`。
 - `output_dir`：默认 `rh-output`。
 - `database_path`：默认 `.rh/rh.sqlite3`。
-- `output_node`：默认自动选择；自动模式无需写入覆盖值，已有显式值可保留，用户要恢复自动时需先核实并移除该项的配置覆盖。
-- `person_image`：默认 `builtin` 内置人物图；自定义图片先检查文件，再用 `model set <路径>` 写入当前工作目录。恢复内置图用 `config set person_image builtin`。
-- `api_key`：默认保留已生效的密钥，否则暂不配置。只向用户显示是否已设置及来源，不显示密钥内容。用户选择新增或更换时，引导其在**自己的交互终端**使用隐藏输入读取密钥，再执行 `config set api_key "$key" --global`（Windows 用对应的 PowerShell 安全输入），立即清除临时变量；不要让用户在聊天里粘贴密钥，也不要把明文写进命令、脚本、日志或 agent 工具参数。若 agent 不能安全代为输入，明确给出本机操作步骤，待用户完成后继续检查。CLI 目前通过命令参数接收密钥，进程运行期间本机其他进程可能观察到参数。
+- `output_node`：默认自动选择；有当前有效值时将该值写入工作目录配置，无值时不写。
+- `person_image`：默认 `builtin` 内置人物图；将当前有效路径或 `builtin` 写入工作目录配置。自定义图片先检查文件，再用 `config set person_image <路径>` 保存。
+- `api_key`：只向用户显示是否已设置及来源，不显示密钥内容。当前密钥若已来自工作目录文件，可原样保留。若密钥来自用户级或旧配置，用户选择保留时也需请其在**自己的交互终端**隐藏输入并重新保存到工作目录；否则会继续依赖全局密钥。新增或更换密钥同样使用隐藏输入，再执行 `config set api_key "$key"`，立即清除临时变量。Windows 使用 PowerShell 安全输入。不要让用户在聊天里粘贴密钥，也不要把明文写进命令文本、脚本、日志或 agent 工具参数。若 agent 不能安全代为输入，给出本机步骤并等待用户完成后继续。CLI 目前通过命令参数接收密钥，进程运行期间本机其他进程可能观察到参数。
 
-配置优先级为命令行、工作目录 `.dance-replacement.toml`、用户配置、内置默认值；密钥还兼容旧的 `~/.config/rh/config.toml`。每项变更后用 `config get <键> --json` 核对有效值和来源。密钥只检查脱敏的来源。
+每项都用 `config set <键> <值>` 在 agent 工作目录写入；路径值优先保存为绝对路径。完成后重新运行 `config show --json` 和 `model show --json`，确认 `files.workdir` 指向 agent 工作目录，所有已设置项的 `source` 为 `workdir`，且密钥仅显示脱敏值。配置优先级为命令行、工作目录文件、用户配置、默认值；本技能始终把有效配置固定到工作目录文件。
 
 ## 验收
 

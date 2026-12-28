@@ -1,4 +1,4 @@
 interface:
   display_name: "安装与配置 Dance Replacement"
   short_description: "下载舞蹈替换 CLI，配置 RunningHub 并检查安装结果"
-  default_prompt: "请用 $dance-replacement-setup 从最新 Release 安装 dance-replacement，逐项给我配置默认值并允许修改，最后检查是否可用。"
+  default_prompt: "请用 $dance-replacement-setup 从最新 Release 安装 dance-replacement，逐项引导配置并保存到 agent 当前工作目录，最后检查是否可用。"

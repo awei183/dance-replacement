@@ -5,6 +5,7 @@ DeepSeek Harness plugin for the `dance-replacement` CLI.
 ## What it provides
 
 - The `dance-replacement-cli` skill.
+- The `dance-replacement-setup` skill for guided installation and configuration (user-invocable, not model-invocable).
 - A `dance_replacement_cli` Host tool with `status`, `install`, and `init` actions.
 - A session view tab named **舞蹈替换** (English: **Dance CLI**) at the top of a conversation.
 
@@ -41,13 +42,13 @@ The plugin also registers commands in the composer's `/` command menu. They are 
 | Command | Effect |
 |---|---|
 | `/dance-cli-status` | Print a concise binary, configuration, and local-resource report for the current session workspace. |
-| `/dance-cli-install` | Install the DSH project skill for the current project, then download, verify, and install the latest CLI release into the default location. |
+| `/dance-cli-install` | Install both DSH project skills (`dance-replacement-cli` and `dance-replacement-setup`) for the current project, then download, verify, and install the latest CLI release into the default location. |
 | `/dance-cli-install --overwrite` | Same as above, and explicitly allow replacing an existing CLI at the default location. |
 | `/dance-cli-init` | Initialize the non-secret workspace configuration when it is absent, then show current settings, sources, configuration-check findings, and next-step commands. |
 
-`/dance-cli-install` resolves the project root as the nearest ancestor containing `.git` (or the session working directory when there is no `.git`) and writes `<projectRoot>/.dsh/skills/dance-replacement-cli/SKILL.md`. This DSH project skill mirrors the plugin skill and takes precedence over a same-name skill in `.agents/skills`. The file carries a `managed-by: dsh-dance-replacement-cli` marker: the command refreshes files carrying that marker, but leaves an unmanaged same-name file untouched and reports it. Project skill installation happens even when the CLI install or overwrite is refused; the command result reports both outcomes. The tab's install button and the agent tool's `install` action only manage the CLI binary.
+`/dance-cli-install` resolves the project root as the nearest ancestor containing `.git` (or the session working directory when there is no `.git`) and writes `<projectRoot>/.dsh/skills/dance-replacement-cli/SKILL.md` and `<projectRoot>/.dsh/skills/dance-replacement-setup/SKILL.md`. The setup skill keeps `disable-model-invocation: true`, so it is user-invocable through `/dance-replacement-setup` but is not auto-selected by the model. Both DSH project skills mirror the plugin skills and take precedence over same-name skills in `.agents/skills`. Each file carries a `managed-by: dsh-dance-replacement-cli` marker: the command refreshes files carrying that marker, but leaves an unmanaged same-name file untouched and reports it. Project skill installation happens even when the CLI install or overwrite is refused; the command result reports both outcomes. The tab's install button and the agent tool's `install` action only manage the CLI binary.
 
-`/dance-cli-init` never displays a full API key. It reports whether the key is set and where it comes from, reminds the user to enter it in a local interactive terminal, and lists `dance-replacement config set` examples for the non-secret settings. The result invites the user to reply with the item and new value they want changed. The top-tab initialize button and the agent tool's `init` action still perform the file initialization without this guide.
+`/dance-cli-init` never displays a full API key. It reports whether the key is set and where it comes from, reminds the user to enter it in a local interactive terminal, lists `dance-replacement config set` examples for the non-secret settings, and points to `/dance-replacement-setup` for item-by-item guidance. The result invites the user to reply with the item and new value they want changed. The top-tab initialize button and the agent tool's `init` action still perform the file initialization without this guide.
 
 ## Security and scope
 

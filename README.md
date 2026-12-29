@@ -18,7 +18,7 @@
 dsh plugin --profile web add 'github:awei183/dance-replacement#path:/plugins/dsh-dance-replacement-cli'
 ```
 
-重启 `web` profile 后，在相关会话中打开顶部的“舞蹈替换”标签，或调用 `/dance-replacement-cli`。该标签会在工作区包含 `.dance-replacement.toml` 或属于本项目仓库时自动出现，其他会话不显示。输入框的 `/` 指令菜单还提供 `/dance-cli-status`、`/dance-cli-install`（覆盖需加 `--overwrite`）和 `/dance-cli-init`。执行 `/dance-cli-install` 时还会为当前项目安装 DSH 项目技能 `.dsh/skills/dance-replacement-cli/SKILL.md`；`/dance-cli-init` 初始化后会列出当前配置、来源和修改指引。插件只显示脱敏的 API Key，不修改 PATH，也不会上传素材或提交可能计费的 RunningHub 任务；密钥仍需在本机终端配置。每次任务提交前都应确认应用、素材、输出路径和费用。卸载命令：
+重启 `web` profile 后，在相关会话中打开顶部的“舞蹈替换”标签，或调用 `/dance-replacement-cli`。该标签会在工作区包含 `.dance-replacement.toml` 或属于本项目仓库时自动出现，其他会话不显示。插件同时提供 `dance-replacement-cli` 和 `dance-replacement-setup` 技能；后者用于逐项引导安装和配置。输入框的 `/` 指令菜单还提供 `/dance-cli-status`、`/dance-cli-install`（覆盖需加 `--overwrite`）和 `/dance-cli-init`。执行 `/dance-cli-install` 时还会为当前项目安装 DSH 项目技能 `.dsh/skills/dance-replacement-cli/SKILL.md` 和 `.dsh/skills/dance-replacement-setup/SKILL.md`；`/dance-cli-init` 初始化后会列出当前配置、来源和修改指引。插件只显示脱敏的 API Key，不修改 PATH，也不会上传素材或提交可能计费的 RunningHub 任务；密钥仍需在本机终端配置。每次任务提交前都应确认应用、素材、输出路径和费用。卸载命令：
 
 ```bash
 dsh plugin --profile web remove dsh-dance-replacement-cli

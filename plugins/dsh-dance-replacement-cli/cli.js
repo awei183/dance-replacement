@@ -543,6 +543,7 @@ export async function installProjectSkill({
   name = 'dance-replacement-cli',
   description,
   body,
+  disableModelInvocation = false,
 } = {}) {
   try {
     if (typeof description !== 'string' || description.trim() === '') {
@@ -563,6 +564,7 @@ export async function installProjectSkill({
       '---',
       `name: ${name}`,
       `description: ${JSON.stringify(description)}`,
+      ...(disableModelInvocation ? ['disable-model-invocation: true'] : []),
       'metadata:',
       '  managed-by: dsh-dance-replacement-cli',
       '---',

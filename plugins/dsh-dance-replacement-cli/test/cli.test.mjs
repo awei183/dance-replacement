@@ -140,6 +140,19 @@ test('installProjectSkill writes a managed project skill and protects unmanaged 
   content = await fs.readFile(skillPath, 'utf8')
   assert.match(content, /# Updated instructions/)
 
+  const setup = await installProjectSkill({
+    cwd: nested,
+    name: 'dance-replacement-setup',
+    description: 'Guided setup',
+    body: '# Setup instructions',
+    disableModelInvocation: true,
+  })
+  assert.equal(setup.ok, true)
+  const setupPath = path.join(repository, '.dsh', 'skills', 'dance-replacement-setup', 'SKILL.md')
+  const setupContent = await fs.readFile(setupPath, 'utf8')
+  assert.match(setupContent, /disable-model-invocation: true/)
+  assert.match(setupContent, /managed-by: dsh-dance-replacement-cli/)
+
   const other = path.join(directory, 'other')
   await fs.mkdir(path.join(other, '.git'), { recursive: true })
   const otherSkillDirectory = path.join(other, '.dsh', 'skills', 'dance-replacement-cli')

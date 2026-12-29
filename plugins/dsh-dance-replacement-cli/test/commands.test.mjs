@@ -84,6 +84,7 @@ test('formatInitGuide guides configuration and reports doctor issues', () => {
   assert.match(text, /dance-replacement config set output_dir <新路径>/)
   assert.match(text, /不要在本聊天中粘贴密钥/)
   assert.match(text, /直接回复我/)
+  assert.match(text, /\/dance-replacement-setup/)
 
   const missingCli = formatInitGuide({
     path: '/project/.dance-replacement.toml',
@@ -92,6 +93,34 @@ test('formatInitGuide guides configuration and reports doctor issues', () => {
   })
   assert.match(missingCli, /工作目录配置已存在，未做修改/)
   assert.match(missingCli, /请先执行 \/dance-cli-install/)
+  assert.match(missingCli, /\/dance-replacement-setup/)
+})
+
+test('plugin exposes the main and setup skills with their invocation policies', async () => {
+  let providerFactory
+  const ctx = {
+    effect(fn) {
+      return fn()
+    },
+    skills: {
+      registerProvider(factory) {
+        providerFactory = factory
+        return () => {}
+      },
+    },
+    inject() {},
+  }
+  apply(ctx)
+  const provider = providerFactory()
+  const list = await provider.list()
+  assert.deepEqual(list.map((skill) => skill.name).sort(), ['dance-replacement-cli', 'dance-replacement-setup'])
+  const setup = list.find((skill) => skill.name === 'dance-replacement-setup')
+  assert.equal(setup.invocation.modelInvocable, false)
+  assert.equal(setup.invocation.userInvocable, true)
+  const loaded = await provider.get(setup, {})
+  assert.equal(loaded.name, 'dance-replacement-setup')
+  assert.match(loaded.content, /# 安装和配置 dance-replacement/)
+  assert.equal(await provider.get({ name: 'missing' }, {}), undefined)
 })
 
 test('commands are registered and can initialize a workspace safely', async (t) => {
@@ -145,6 +174,7 @@ test('commands are registered and can initialize a workspace safely', async (t) 
   const initialized = await commands.get('dance-cli-init').handler(invocation)
   assert.equal(initialized.kind, 'success')
   assert.match(initialized.text, /已初始化工作目录配置/)
+  assert.match(initialized.text, /\/dance-replacement-setup/)
   assert.match(await fs.readFile(path.join(directory, '.dance-replacement.toml'), 'utf8'), /download_dir = "downloads\/douyin"/)
   const existing = await commands.get('dance-cli-init').handler(invocation)
   assert.equal(existing.kind, 'success')
@@ -226,11 +256,17 @@ test('dance-cli-install also installs a managed DSH project skill', async (t) =>
   const first = await install.handler(invocation)
   assert.equal(first.kind, 'error')
   assert.match(first.text, /已为当前项目安装技能/)
+  assert.match(first.text, /dance-replacement-setup/)
   const skillPath = path.join(repository, '.dsh', 'skills', 'dance-replacement-cli', 'SKILL.md')
   const content = await fs.readFile(skillPath, 'utf8')
   assert.match(content, /name: dance-replacement-cli/)
   assert.match(content, /managed-by: dsh-dance-replacement-cli/)
   assert.doesNotMatch(content, /disable-model-invocation/)
+  const setupPath = path.join(repository, '.dsh', 'skills', 'dance-replacement-setup', 'SKILL.md')
+  const setupContent = await fs.readFile(setupPath, 'utf8')
+  assert.match(setupContent, /name: dance-replacement-setup/)
+  assert.match(setupContent, /disable-model-invocation: true/)
+  assert.match(setupContent, /managed-by: dsh-dance-replacement-cli/)
 
   const second = await install.handler(invocation)
   assert.equal(second.kind, 'error')

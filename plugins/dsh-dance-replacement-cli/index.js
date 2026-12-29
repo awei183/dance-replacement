@@ -3,34 +3,52 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { CliPluginError, getStatus, initConfig, inspectWorkspace, installCli, installProjectSkill } from './cli.js'
 
-const skillName = 'dance-replacement-cli'
-const skillDescription = '安装和使用 dance-replacement CLI，处理抖音视频下载、舞蹈替换与 RunningHub 任务。'
-const providerName = skillName
-const skillUrl = new URL('./assets/dance-replacement-cli.md', import.meta.url)
+const providerName = 'dance-replacement-cli'
 const resourceBase = {
   kind: 'directory',
   path: fileURLToPath(new URL('./assets/', import.meta.url)),
 }
-const candidate = {
-  name: skillName,
-  description: skillDescription,
-  invocation: { modelInvocable: true, userInvocable: true },
+const skillDefinitions = [
+  {
+    name: 'dance-replacement-cli',
+    description: '安装和使用 dance-replacement CLI，处理抖音视频下载、舞蹈替换与 RunningHub 任务。',
+    bodyUrl: new URL('./assets/dance-replacement-cli.md', import.meta.url),
+    invocation: { modelInvocable: true, userInvocable: true },
+    disableModelInvocation: false,
+  },
+  {
+    name: 'dance-replacement-setup',
+    description: '用户想下载、安装、初始化或修复 dance-replacement CLI 时使用。从 GitHub Release 安装，逐项引导配置并检查 RunningHub 状态，无需 Python 或 Rust。',
+    bodyUrl: new URL('./assets/dance-replacement-setup.md', import.meta.url),
+    invocation: { modelInvocable: false, userInvocable: true },
+    disableModelInvocation: true,
+  },
+]
+const candidates = skillDefinitions.map((definition) => ({
+  name: definition.name,
+  description: definition.description,
+  invocation: definition.invocation,
   provider: providerName,
   source: 'bundled',
   resourceBase,
   rank: 600,
-  locator: skillUrl,
-}
+  locator: definition.bodyUrl,
+}))
 const provider = {
   name: providerName,
-  list: async () => [candidate],
-  get: async (skill, options) => ({
-    ...skill,
-    content: await readFile(skillUrl, {
-      encoding: 'utf8',
-      signal: options.signal,
-    }),
-  }),
+  list: async () => candidates,
+  get: async (skill, options) => {
+    const definition = skillDefinitions.find((candidate) => candidate.name === skill.name)
+    if (definition === undefined) return undefined
+    const candidate = candidates.find((entry) => entry.name === definition.name)
+    return {
+      ...candidate,
+      content: await readFile(definition.bodyUrl, {
+        encoding: 'utf8',
+        signal: options?.signal,
+      }),
+    }
+  },
 }
 
 export const name = 'dance-replacement-cli'
@@ -312,30 +330,43 @@ export function formatCliStatus(status) {
   return lines.join('\n')
 }
 
-async function installProjectSkillForSession(cwd) {
-  if (cwd === null) {
-    return {
-      ok: false,
-      error: { code: 'NO_WORKDIR', message: '当前会话没有可用的工作目录，未安装项目技能。' },
+async function installProjectSkillsForSession(cwd) {
+  const results = []
+  for (const definition of skillDefinitions) {
+    if (cwd === null) {
+      results.push({
+        name: definition.name,
+        result: {
+          ok: false,
+          error: { code: 'NO_WORKDIR', message: '当前会话没有可用的工作目录，未安装项目技能。' },
+        },
+      })
+      continue
+    }
+    try {
+      const body = await readFile(definition.bodyUrl, 'utf8')
+      const result = await installProjectSkill({
+        cwd,
+        name: definition.name,
+        description: definition.description,
+        body,
+        disableModelInvocation: definition.disableModelInvocation,
+      })
+      results.push({ name: definition.name, result })
+    } catch (error) {
+      results.push({
+        name: definition.name,
+        result: {
+          ok: false,
+          error: {
+            code: error?.code ?? 'SKILL_INSTALL_FAILED',
+            message: error instanceof Error ? error.message : String(error),
+          },
+        },
+      })
     }
   }
-  try {
-    const body = await readFile(skillUrl, 'utf8')
-    return await installProjectSkill({
-      cwd,
-      name: skillName,
-      description: skillDescription,
-      body,
-    })
-  } catch (error) {
-    return {
-      ok: false,
-      error: {
-        code: error?.code ?? 'SKILL_INSTALL_FAILED',
-        message: error instanceof Error ? error.message : String(error),
-      },
-    }
-  }
+  return results
 }
 
 function formatProjectSkillResult(result) {
@@ -371,6 +402,7 @@ export function formatInitGuide({ path: configPath, created, status }) {
     lines.push('')
     lines.push('尚未检测到可用的 dance-replacement CLI。')
     lines.push('请先执行 /dance-cli-install 安装并验证 CLI，然后重新运行 /dance-cli-init 查看并设置配置。')
+    lines.push('需要逐项引导安装和配置时，可调用 /dance-replacement-setup。')
     return lines.join('\n')
   }
   const show = status.config?.show
@@ -417,6 +449,7 @@ export function formatInitGuide({ path: configPath, created, status }) {
   lines.push('')
   lines.push('API Key 请在本机交互终端中隐藏输入后通过 dance-replacement config set api_key 保存，不要在本聊天中粘贴密钥；设置后运行 dance-replacement config doctor 检查。')
   lines.push('也可以直接回复我你要修改的项，例如：把输出目录改成 ./out，人物图改成 ./person.png。')
+  lines.push('需要逐项引导安装和配置时，可调用 /dance-replacement-setup。')
   return lines.join('\n')
 }
 
@@ -460,8 +493,11 @@ function registerCommands(scope) {
       if (raw !== '' && raw !== '--overwrite') {
         return { kind: 'error', text: '用法：/dance-cli-install [--overwrite]' }
       }
-      const skillResult = await installProjectSkillForSession(cwdOf(invocation.agent))
-      const skillText = formatProjectSkillResult(skillResult)
+      const skillResults = await installProjectSkillsForSession(cwdOf(invocation.agent))
+      const skillsOk = skillResults.every(({ result: skillResult }) => skillResult.ok)
+      const skillText = skillResults
+        .map(({ name, result: skillResult }) => `${name}：${formatProjectSkillResult(skillResult)}`)
+        .join('\n')
       const result = await installCli({
         overwrite: raw === '--overwrite',
         signal: invocation.signal,
@@ -477,7 +513,7 @@ function registerCommands(scope) {
       }
       const previous = result.previousVersion ? `（原版本 ${result.previousVersion}）` : ''
       const cliText = `已安装 dance-replacement ${result.version ?? '未知版本'} 到 ${result.path}${previous}；--help 检查通过，SHA-256 摘要校验通过（Release ${result.release.tag ?? '未知'}）。`
-      return skillResult.ok
+      return skillsOk
         ? { kind: 'success', text: `${cliText}\n${skillText}` }
         : { kind: 'error', text: `${cliText}\n${skillText}` }
     },

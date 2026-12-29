@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "舞蹈替换 CLI",
+    "description": "从 GitHub Release 安装并检查 dance-replacement CLI、初始化工作目录配置，并在相关会话顶部增加“舞蹈替换”视图（工作区含 .dance-replacement.toml 或属于本项目仓库时自动出现），展示二进制、CLI 命令、配置与本地资源。输入框的 / 指令菜单提供 dance-cli-status、dance-cli-install 和 dance-cli-init；执行 dance-cli-install 时还会为当前项目安装 DSH 项目技能，dance-cli-init 会列出当前配置并引导用户设置。界面不显示或编辑完整 API Key，只展示 CLI 返回的脱敏状态，也不会提交计费的 RunningHub 任务。"
+  }
+}

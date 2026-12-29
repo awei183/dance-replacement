@@ -10,9 +10,21 @@
 
 安装技能优先复用兼容的 CLI，否则从 GitHub 最新 Release 下载对应平台的发布包并校验，不需要 Python 或 Rust。安装后会逐项展示配置默认值并允许修改；没有适配包时会告知用户，不会从源码构建。可在提示词中附上要导入的 RunningHub 应用 ID 或 URL。
 
-## 从源码快速开始
+### DeepSeek Harness 插件
 
-安装支持 Rust 2024 的工具链，然后在仓库根目录执行以下命令。`cargo run --` 运行人物替换工具，`cargo run -- rh` 进入 RunningHub CLI。
+插件为 DSH 提供 `dance-replacement-cli` 技能、`dance_replacement_cli` 工具和会话顶部的“舞蹈替换”视图：可从 GitHub Release 下载并校验安装 CLI、初始化工作目录配置，并展示二进制、配置和本地资源。需要已安装 DeepSeek Harness，并在 shell 中可用 `dsh` 和 `pnpm`。
+
+```bash
+dsh plugin --profile web add 'github:awei183/dance-replacement#path:/plugins/dsh-dance-replacement-cli'
+```
+
+重启 `web` profile 后，在相关会话中打开顶部的“舞蹈替换”标签，或调用 `/dance-replacement-cli`。该标签会在工作区包含 `.dance-replacement.toml` 或属于本项目仓库时自动出现，其他会话不显示。输入框的 `/` 指令菜单还提供 `/dance-cli-status`、`/dance-cli-install`（覆盖需加 `--overwrite`）和 `/dance-cli-init`。执行 `/dance-cli-install` 时还会为当前项目安装 DSH 项目技能 `.dsh/skills/dance-replacement-cli/SKILL.md`；`/dance-cli-init` 初始化后会列出当前配置、来源和修改指引。插件只显示脱敏的 API Key，不修改 PATH，也不会上传素材或提交可能计费的 RunningHub 任务；密钥仍需在本机终端配置。每次任务提交前都应确认应用、素材、输出路径和费用。卸载命令：
+
+```bash
+dsh plugin --profile web remove dsh-dance-replacement-cli
+```
+
+安装后从源码开始，请先安装 Rust 2024 工具链，然后在仓库根目录执行以下命令。`cargo run --` 运行人物替换工具，`cargo run -- rh` 进入 RunningHub CLI。
 
 <a id="运行必要条件"></a>
 

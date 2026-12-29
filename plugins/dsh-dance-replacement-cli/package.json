@@ -1,0 +1,39 @@
+{
+  "name": "dsh-dance-replacement-cli",
+  "version": "0.2.0",
+  "description": "DeepSeek Harness plugin for installing and checking the dance-replacement CLI, with a session view showing its resources and configuration",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "assets/dance-replacement-cli.md",
+    "cli.js",
+    "client.js",
+    "cordis.patch.yml",
+    "index.js",
+    "locale/*.json",
+    "icon.svg",
+    "README.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-slots",
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-sidebar-right"
+      ]
+    }
+  }
+}

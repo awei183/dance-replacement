@@ -28,6 +28,7 @@ fn help() -> String {
 
 {TITLE}命令{TITLE:#}
   {ACCENT}douyin{ACCENT:#} <分享链接> [输出.mp4]                   下载抖音视频
+  {ACCENT}download{ACCENT:#} <分享链接> [输出.mp4] [--json]       下载抖音视频并输出详细信息
   {ACCENT}download list{ACCENT:#} [--json]                          列出已下载视频
   {ACCENT}download show{ACCENT:#} <视频ID> [--json]                 查看视频和额外信息
   {ACCENT}dance{ACCENT:#} <分享链接> [人物图] [应用ID] [输出.mp4] 下载并完成舞蹈替换
@@ -229,7 +230,7 @@ fn run_model(args: &[String]) -> Result<(), Box<dyn Error>> {
 }
 
 struct DownloadRecord {
-    directory_id: String,
+    directory_id: Option<String>,
     video_id: Option<String>,
     video_path: PathBuf,
     metadata_path: Option<PathBuf>,
@@ -289,7 +290,7 @@ fn read_download_records(root: &Path) -> Result<Vec<DownloadRecord>, Box<dyn Err
             .ok_or("下载目录名称不是有效的 UTF-8")?
             .to_owned();
         records.push(DownloadRecord {
-            directory_id,
+            directory_id: Some(directory_id),
             video_id: metadata_video_id(&metadata),
             size_bytes: video_path.metadata()?.len(),
             video_path,
@@ -315,7 +316,9 @@ fn display_download_record(record: &DownloadRecord, json_output: bool) {
         return;
     }
     println!("视频 ID：{}", record.video_id.as_deref().unwrap_or("未知"));
-    println!("目录 ID：{}", record.directory_id);
+    if let Some(id) = &record.directory_id {
+        println!("目录 ID：{id}");
+    }
     println!("视频文件：{}", record.video_path.display());
     println!("视频大小：{} bytes", record.size_bytes);
     if let Some(path) = &record.metadata_path {
@@ -329,14 +332,15 @@ fn display_download_record(record: &DownloadRecord, json_output: bool) {
 }
 
 fn run_download(args: &[String]) -> Result<(), Box<dyn Error>> {
-    let mut positional = args
+    let json_output = args.iter().any(|arg| arg == "--json");
+    let positional = args
         .iter()
         .filter(|arg| arg.as_str() != "--json")
-        .map(String::as_str);
-    let json_output = args.iter().any(|arg| arg == "--json");
+        .map(String::as_str)
+        .collect::<Vec<_>>();
     let config = resolved_config()?;
-    match (positional.next(), positional.next(), positional.next()) {
-        (Some("list"), None, None) => {
+    match positional.as_slice() {
+        ["list"] => {
             let records = read_download_records(&config.download_dir)?;
             if json_output {
                 let values = records
@@ -367,7 +371,7 @@ fn run_download(args: &[String]) -> Result<(), Box<dyn Error>> {
                     let description = shorten(&metadata_text(&record.metadata, &["desc"]), 18);
                     println!(
                         "{:<38} {:<22} {:<12} {:<24} {:>12}  {}",
-                        record.directory_id,
+                        record.directory_id.as_deref().unwrap_or("未知"),
                         record.video_id.as_deref().unwrap_or("未知"),
                         author,
                         description,
@@ -378,12 +382,13 @@ fn run_download(args: &[String]) -> Result<(), Box<dyn Error>> {
             }
             Ok(())
         }
-        (Some("show"), Some(selector), None) => {
+        ["show", selector] => {
             let records = read_download_records(&config.download_dir)?;
             let matches = records
                 .iter()
                 .filter(|record| {
-                    record.directory_id == selector || record.video_id.as_deref() == Some(selector)
+                    record.directory_id.as_deref() == Some(*selector)
+                        || record.video_id.as_deref() == Some(*selector)
                 })
                 .collect::<Vec<_>>();
             let record = match matches.as_slice() {
@@ -398,7 +403,30 @@ fn run_download(args: &[String]) -> Result<(), Box<dyn Error>> {
             display_download_record(record, json_output);
             Ok(())
         }
-        _ => Err("命令或参数不正确，请使用 download list 或 download show <视频ID>".into()),
+        ["list", ..] | ["show", ..] | [] => Err(
+            "命令或参数不正确，请使用 download <分享链接> [输出.mp4]、download list 或 download show <视频ID>".into(),
+        ),
+        [link] | [link, _] => {
+            let output = positional.get(1).map(|path| Path::new(*path));
+            let downloaded = dance_replacement_douyin::download_details_with_root(
+                link,
+                output,
+                &config.download_dir,
+            )?;
+            let record = DownloadRecord {
+                directory_id: downloaded.directory_id,
+                video_id: Some(downloaded.video_id),
+                video_path: downloaded.video_path,
+                metadata_path: downloaded.metadata_path,
+                metadata: downloaded.metadata,
+                size_bytes: downloaded.size_bytes,
+            };
+            display_download_record(&record, json_output);
+            Ok(())
+        }
+        _ => Err(
+            "命令或参数不正确，请使用 download <分享链接> [输出.mp4]、download list 或 download show <视频ID>".into(),
+        ),
     }
 }
 
@@ -613,7 +641,7 @@ mod tests {
         let records = read_download_records(root.path()).unwrap();
 
         assert_eq!(records.len(), 1);
-        assert_eq!(records[0].directory_id, "download-1");
+        assert_eq!(records[0].directory_id.as_deref(), Some("download-1"));
         assert_eq!(records[0].video_id.as_deref(), Some("123"));
         assert_eq!(
             metadata_video_id(&records[0].metadata).as_deref(),

@@ -385,16 +385,73 @@ pub fn open_video(input: &str) -> Result<VideoStream, Error> {
     Err(last)
 }
 
-fn save(mut source: impl Read, path: &Path) -> Result<(), Error> {
+/// 同步下载完成后的视频文件和元数据详情。
+#[derive(Debug, Clone, PartialEq)]
+pub struct DownloadedVideo {
+    pub directory_id: Option<String>,
+    pub video_id: String,
+    pub video_path: PathBuf,
+    pub metadata_path: Option<PathBuf>,
+    pub size_bytes: u64,
+    pub metadata: Value,
+}
+
+fn save(mut source: impl Read, path: &Path) -> Result<u64, Error> {
     let header = mp4_header(&mut source)?;
-    let mut file = NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut file = NamedTempFile::new_in(parent)?;
     file.write_all(&header)?;
-    if io::copy(&mut source, &mut file)? == 0 {
+    let copied = io::copy(&mut source, &mut file)?;
+    if copied == 0 {
         return Err(Error::InvalidVideo);
     }
     file.flush()?;
     file.persist_noclobber(path).map_err(|err| err.error)?;
-    Ok(())
+    Ok(header.len() as u64 + copied)
+}
+
+fn persist_download(
+    source: impl Read,
+    video_id: &str,
+    metadata: &Value,
+    output: Option<&Path>,
+    root: &Path,
+) -> Result<DownloadedVideo, Error> {
+    let (directory_id, path, metadata_path) = match output {
+        Some(path) => (None, PathBuf::from(path), None),
+        None => {
+            let id = Uuid::new_v4().to_string();
+            let directory = root.join(&id);
+            (
+                Some(id),
+                directory.join("video.mp4"),
+                Some(directory.join("meta.json")),
+            )
+        }
+    };
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)?;
+    }
+    if path.try_exists()? {
+        return Err(io::Error::new(io::ErrorKind::AlreadyExists, "目标文件已存在").into());
+    }
+    let size_bytes = save(source, &path)?;
+    if let Some(metadata_path) = &metadata_path {
+        let encoded = serde_json::to_vec_pretty(metadata)
+            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+        std::fs::write(metadata_path, encoded)?;
+    }
+    Ok(DownloadedVideo {
+        directory_id,
+        video_id: video_id.to_owned(),
+        video_path: path,
+        metadata_path,
+        size_bytes,
+        metadata: metadata.clone(),
+    })
 }
 
 #[cfg(test)]
@@ -420,28 +477,19 @@ pub fn download_with_root(
     output: Option<&Path>,
     root: &Path,
 ) -> Result<PathBuf, Error> {
+    Ok(download_details_with_root(input, output, root)?.video_path)
+}
+
+/// 使用指定下载根目录同步下载视频和元数据，并返回完整下载详情。
+pub fn download_details_with_root(
+    input: &str,
+    output: Option<&Path>,
+    root: &Path,
+) -> Result<DownloadedVideo, Error> {
     let mut video = open_video(input)?;
-    let (path, metadata_path) = output
-        .map(|path| (PathBuf::from(path), None))
-        .unwrap_or_else(|| {
-            let directory = root.join(Uuid::new_v4().to_string());
-            let video = directory.join("video.mp4");
-            let metadata = directory.join("meta.json");
-            (video, Some(metadata))
-        });
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    if path.try_exists()? {
-        return Err(io::Error::new(io::ErrorKind::AlreadyExists, "目标文件已存在").into());
-    }
-    save(&mut video, &path)?;
-    if let Some(metadata_path) = metadata_path {
-        let encoded = serde_json::to_vec_pretty(video.metadata())
-            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
-        std::fs::write(metadata_path, encoded)?;
-    }
-    Ok(path)
+    let video_id = video.video_id().to_owned();
+    let metadata = video.metadata().clone();
+    persist_download(&mut video, &video_id, &metadata, output, root)
 }
 
 #[cfg(test)]

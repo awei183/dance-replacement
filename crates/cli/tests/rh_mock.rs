@@ -66,6 +66,33 @@ fn douyin_rejects_non_douyin_input_locally() {
 }
 
 #[test]
+fn download_rejects_non_douyin_input_and_invalid_subcommand_args() {
+    let mock = Mock::new(false);
+    let output = mock
+        .configure(dance())
+        .args(["download", "invalid", "out.mp4"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("请提供抖音视频链接"));
+    assert!(!mock.dir.path().join("out.mp4").exists());
+
+    for args in [
+        &["download"][..],
+        &["download", "list", "extra"][..],
+        &["download", "show"][..],
+        &["download", "show", "a", "b"][..],
+    ] {
+        let output = mock.configure(dance()).args(args).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("命令或参数不正确"),
+            "{args:?}: {output:?}"
+        );
+    }
+}
+
+#[test]
 fn dance_rejects_non_douyin_input_before_selecting_an_app() {
     let mock = Mock::new(false);
     let output = mock

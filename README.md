@@ -86,18 +86,23 @@ cargo run -- douyin 'https://v.douyin.com/分享码/'
 
 下载器依次尝试 `4k`、`2k`、`1080p` 和页面原始档位。实际分辨率取决于上传源和抖音提供的版本。
 
-## 管理已下载视频：`download`
+## 下载与管理视频：`download`
 
-默认下载记录保存在 `downloads/douyin`，可以通过配置文件中的 `download_dir` 修改目录。自动下载产生的目录 UUID 和抖音作品 ID 都可以作为视频 ID。
+`download` 的下载行为与 `douyin` 一致，下载完成后会直接打印视频 ID、文件路径、大小以及完整作品元数据；加 `--json` 可输出 JSON。默认下载记录保存在 `downloads/douyin`，可以通过配置文件中的 `download_dir` 修改目录。自动下载产生的目录 UUID 和抖音作品 ID 都可以作为视频 ID。
 
 ```bash
+# 下载抖音视频并输出详细信息（自动保存到 downloads/douyin/<UUID>/）
+cargo run -- download 'https://v.douyin.com/分享码/'
+cargo run -- download 'https://v.douyin.com/分享码/' dance.mp4 --json
+
+# 列出和查看已下载视频
 cargo run -- download list
 cargo run -- download list --json
 cargo run -- download show 7722606386525244722
 cargo run -- download show 1d939e5b-05b2-47bc-9845-fd711f52173d --json
 ```
 
-`download list` 会列出目录 ID、抖音作品 ID、文件大小和视频路径。`download show` 会显示视频路径、文件大小以及 `meta.json` 中保存的完整抖音作品信息。
+`download list` 会列出目录 ID、抖音作品 ID、文件大小和视频路径。`download show` 会显示视频路径、文件大小以及 `meta.json` 中保存的完整抖音作品信息。指定输出路径下载时不会生成 `meta.json`（JSON 中 `id` 和 `metadata_path` 为 `null`）。
 
 ## 一键完成下载和舞蹈替换：`dance`
 

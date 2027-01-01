@@ -195,3 +195,61 @@ fn video_stream_yields_prefetched_header_then_reads_body_incrementally() {
     stream.read_to_end(&mut output).unwrap();
     assert_eq!(output, b"\0\0\0\x14ftypisombody-data");
 }
+
+#[test]
+fn persist_download_saves_metadata_in_default_directory() {
+    let root = tempfile::tempdir().unwrap();
+    let bytes = b"\0\0\0\x14ftypisom12345678";
+    let metadata = serde_json::json!({"aweme_id": "123", "desc": "舞蹈"});
+
+    let downloaded = persist_download(&bytes[..], "123", &metadata, None, root.path()).unwrap();
+
+    let directory_id = downloaded.directory_id.as_deref().unwrap();
+    assert!(Uuid::parse_str(directory_id).is_ok());
+    assert_eq!(downloaded.video_id, "123");
+    assert_eq!(downloaded.size_bytes, bytes.len() as u64);
+    assert_eq!(
+        downloaded.video_path,
+        root.path().join(directory_id).join("video.mp4")
+    );
+    let metadata_path = downloaded.metadata_path.unwrap();
+    assert_eq!(
+        metadata_path,
+        root.path().join(directory_id).join("meta.json")
+    );
+    assert_eq!(std::fs::read(&downloaded.video_path).unwrap(), bytes);
+    let saved_meta: Value =
+        serde_json::from_slice(&std::fs::read(&metadata_path).unwrap()).unwrap();
+    assert_eq!(saved_meta, metadata);
+}
+
+#[test]
+fn persist_download_writes_explicit_output_without_metadata_and_protects_existing() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("downloads");
+    let output = dir.path().join("out.mp4");
+    let bytes = b"\0\0\0\x14ftypisom12345678";
+    let metadata = serde_json::json!({"aweme_id": "456"});
+
+    let downloaded = persist_download(&bytes[..], "456", &metadata, Some(&output), &root).unwrap();
+
+    assert!(downloaded.directory_id.is_none());
+    assert!(downloaded.metadata_path.is_none());
+    assert_eq!(downloaded.video_id, "456");
+    assert_eq!(downloaded.video_path, output);
+    assert_eq!(downloaded.size_bytes, bytes.len() as u64);
+    assert_eq!(downloaded.metadata, metadata);
+    assert_eq!(std::fs::read(&output).unwrap(), bytes);
+    assert!(!root.exists());
+    assert!(
+        persist_download(
+            &b"\0\0\0\x14ftypisom87654321"[..],
+            "456",
+            &metadata,
+            Some(&output),
+            &root,
+        )
+        .is_err()
+    );
+    assert_eq!(std::fs::read(&output).unwrap(), bytes);
+}
